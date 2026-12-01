@@ -6,8 +6,10 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from postgrest.exceptions import APIError
-from core.errors import supabase_exception_handler
+from fastapi.exceptions import RequestValidationError
+from core.errors import supabase_exception_handler, validacao_exception_handler
 
+from modules.formas_pagamento import router as formas_pagamento_router
 from modules.clientes import router as clientes_router
 from modules.veiculos import router as veiculos_router
 from modules.os import router as os_router
@@ -26,6 +28,7 @@ app = FastAPI(title="Oficina API", description="Monólito Modular focado em efic
 
 # Tradutor de erros do Supabase
 app.add_exception_handler(APIError, supabase_exception_handler)
+app.add_exception_handler(RequestValidationError, validacao_exception_handler)
 
 # Conexão com o Supabase caiu/expirou: 503 (a tela repete leituras), em vez de 500 sem cabeçalho CORS.
 async def _servico_indisponivel(request, exc):
@@ -59,6 +62,7 @@ app.include_router(dashboards_router.router, prefix="/api/v1/dashboards", tags=[
 app.include_router(financeiro_router.router, prefix="/api/v1/financeiro", tags=["Módulo Estratégico / Financeiro"])
 app.include_router(transacoes_financeiras_router.router, prefix="/api/v1/transacoes-financeiras", tags=["Contas a Pagar e Receber"])
 app.include_router(equipe_router.router, prefix="/api/v1/equipe", tags=["Equipe, RH e Ponto"])
+app.include_router(formas_pagamento_router.router, prefix="/api/v1/formas-pagamento", tags=["Formas de pagamento"])
 app.include_router(bot_router.router, prefix="/api/v1/bot", tags=["Bot de Atendimento"])
 
 

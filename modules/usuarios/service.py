@@ -1,7 +1,24 @@
+import logging
 from fastapi import HTTPException
+from core.errors import erro_auth
 from core.database import supabase, supabase_admin
 from core.security import limpar_telefone
+from core.assinaturas import gravar_plano
 from .schemas import UsuarioCreate, UsuarioUpdate
+
+_erro_auth = erro_auth
+PAGINA_AUTH, MAX_PAGINAS_AUTH = 200, 50  # a API de admin do Auth não filtra por e-mail: lê página a página e para no achado
+
+
+def _achar_auth_por_email(email: str):
+    """Login do Auth com este e-mail, sem baixar a lista inteira de uma vez (para ao achar; no máximo 10 mil logins)."""
+    for pagina in range(1, MAX_PAGINAS_AUTH + 1):
+        lote = supabase_admin.auth.admin.list_users(page=pagina, per_page=PAGINA_AUTH)
+        achou = next((u for u in lote if (getattr(u, "email", "") or "").lower() == email), None)
+        if achou or len(lote) < PAGINA_AUTH:
+            return achou
+    return None
+
 
 def listar_usuarios(empresa_id: str):
     return supabase.table("usuarios").select("*").eq("empresa_id", empresa_id).order("nome").execute().data
@@ -19,7 +36,7 @@ def criar_usuario(dados: UsuarioCreate, empresa_id: str):
             "email_confirm": True
         })
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Erro na provedora de Auth: {str(e)}")
+        raise HTTPException(status_code=400, detail=_erro_auth(e, "Não foi possível criar o acesso deste usuário."))
 
     db_data = {
         "id": user_auth.user.id,
@@ -61,8 +78,7 @@ def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate):
         # 2. Se não encontrou pelo ID (ex: usuário criado no banco sem ID correspondente no Auth), busca pelo email
         if not senha_sincronizada and user_email:
             try:
-                users_list = supabase_admin.auth.admin.list_users()
-                target_user = next((u for u in users_list if getattr(u, 'email', '').lower() == user_email), None)
+                target_user = _achar_auth_por_email(user_email)
                 if target_user:
                     supabase_admin.auth.admin.update_user_by_id(target_user.id, {"password": dados.senha})
                     senha_sincronizada = True
@@ -76,7 +92,7 @@ def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate):
                     })
                     senha_sincronizada = True
             except Exception as e:
-                raise HTTPException(status_code=400, detail=f"Erro ao sincronizar senha no Supabase Auth: {str(e)}")
+                raise HTTPException(status_code=400, detail=_erro_auth(e, "Não foi possível trocar a senha agora."))
 
         if not senha_sincronizada:
             raise HTTPException(status_code=400, detail="Não foi possível sincronizar a senha com o provedor de autenticação.")
@@ -138,9 +154,10 @@ def onboarding_oficina(auth_user):
 
     empresa = supabase.table("empresas").insert({
         "nome_fantasia": nome_oficina, "email": auth_user.email, "telefone": telefone,
-        "plano": "basico", "ativo": True,
+        "ativo": True,
     }).execute().data[0]
     try:
+        gravar_plano(empresa["id"])
         supabase.table("configuracoes_empresa").insert({
             "empresa_id": empresa["id"], "nome_exibicao": nome_oficina,
             "cor_primaria": "#1e3a8a", "cor_secundaria": "#f97316",
