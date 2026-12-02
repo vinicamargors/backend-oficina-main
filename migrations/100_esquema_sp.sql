@@ -28,6 +28,7 @@ CREATE TABLE public.empresas (
   email         text,
   telefone      text,
   endereco      text,
+  observacoes_os text,
   ativo         boolean NOT NULL DEFAULT true,
   empresa_teste boolean NOT NULL DEFAULT false,
   created_at    timestamptz NOT NULL DEFAULT now(),

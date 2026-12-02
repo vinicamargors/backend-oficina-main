@@ -250,7 +250,7 @@ def obter_dossie_impressao(os_id: str, empresa_id: str):
 
     itens = supabase.table("os_itens").select("*").eq("os_id", os_id).execute().data
     empresa = supabase.table("empresas").select(
-        "nome_fantasia, razao_social, cnpj, telefone, email, endereco"
+        "nome_fantasia, razao_social, cnpj, telefone, email, endereco, observacoes_os"
     ).eq("id", empresa_id).execute().data
 
     return {

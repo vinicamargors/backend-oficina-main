@@ -254,7 +254,7 @@ def test_trocar_senha_usa_busca(monkeypatch):
     (EmpresaCreate, "nome_fantasia", 150), (EmpresaCreate, "razao_social", 150), (EmpresaCreate, "cnpj", 20),
     (EmpresaCreate, "telefone", 30), (EmpresaCreate, "endereco", 300), (EmpresaCreate, "nome_dono", 100),
     (EmpresaCreate, "senha_dono", 72), (EmpresaUpdate, "nome_fantasia", 150), (EmpresaUpdate, "cnpj", 20),
-    (EmpresaUpdate, "telefone", 30), (EmpresaUpdate, "endereco", 300), (ConfigUpdate, "nome_exibicao", 150),
+    (EmpresaUpdate, "telefone", 30), (EmpresaUpdate, "endereco", 300), (EmpresaUpdate, "observacoes_os", 1000), (ConfigUpdate, "nome_exibicao", 150),
     (ConfigUpdate, "cor_primaria", 20),
 ])
 def test_limites_empresa(modelo, campo, limite):
