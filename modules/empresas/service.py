@@ -45,6 +45,8 @@ def criar_empresa(dados: EmpresaCreate):
     feitos = []  # (nome, ação que desfaz)
     try:
         empresa_data = dados.model_dump(exclude={"nome_dono", "email_dono", "senha_dono", "plano"}, mode='json')
+        if empresa_data.get("observacoes_os") is None:
+            empresa_data.pop("observacoes_os", None)
         empresa_data["ativo"] = True
         empresa = supabase.table("empresas").insert(empresa_data).execute().data[0]
         empresa_id = empresa["id"]
