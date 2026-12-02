@@ -90,6 +90,28 @@ class LancarFolhaInput(BaseModel):
     incluir_vales: bool = True
     descricao_custom: Optional[str] = None
 
+class FolhaColaboradorPrevia(BaseModel):
+    usuario_id: UUID
+    nome: str
+    cargo: Optional[str] = None
+    salario_base: float
+    vale_transporte: float
+    vale_refeicao: float
+    comissao_servico_pct: float
+    comissao_peca_pct: float
+    comissao_servico: float
+    comissao_peca: float
+    total_comissoes: float
+    horas_extras: float
+    valor_horas_extras: float
+    total_liquido: float
+
+class FolhaPreviaResponse(BaseModel):
+    mes_referencia: str
+    total_funcionarios: int
+    valor_total_folha: float
+    colaboradores: list[FolhaColaboradorPrevia]
+
 class LancarFolhaResponse(BaseModel):
     sucesso: bool
     total_funcionarios: int

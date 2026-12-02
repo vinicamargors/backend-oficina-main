@@ -56,8 +56,12 @@ def post_avaliacao_publica(avaliacao: schemas.AvaliacaoPublicaCreate):
 
 
 # ==========================================
-# 4. LANÇAMENTO DA FOLHA NO CONTAS A PAGAR
+# 4. PRÉVIA E LANÇAMENTO DA FOLHA NO CONTAS A PAGAR
 # ==========================================
+@router.get("/folha/{empresa_id}/previa", response_model=schemas.FolhaPreviaResponse, dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "master"))])
+def get_previa_folha(empresa_id: UUID, mes_referencia: str = Query(..., description="MM/AAAA")):
+    return service.calcular_previa_folha(str(empresa_id), mes_referencia)
+
 @router.post("/folha/{empresa_id}/lancar-contas-a-pagar", response_model=schemas.LancarFolhaResponse, dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "master"))])
 def post_lancar_folha(empresa_id: UUID, dados: schemas.LancarFolhaInput):
     return service.lancar_folha_contas_a_pagar(str(empresa_id), dados)
