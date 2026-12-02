@@ -7,11 +7,13 @@ from postgrest.exceptions import APIError
 from core.avaliacao_token import gerar_token, ler_token
 from core.database import supabase
 from core.security import garantir_da_empresa
-from core.tempo import agora_br
+from core.tempo import agora_br, para_br
 from .schemas import (
     EscalaFolgaCreate,
     PontoEletronicoCreate,
     AvaliacaoPublicaCreate,
+    FolhaColaboradorPrevia,
+    FolhaPreviaResponse,
     LancarFolhaInput,
     LancarFolhaResponse,
 )
@@ -223,23 +225,173 @@ def registrar_avaliacao(dados: AvaliacaoPublicaCreate):
 
 
 # ==========================================
-# 4. LANÇAR FOLHA NO CONTAS A PAGAR
+# 4. PRÉVIA E LANÇAMENTO DA FOLHA NO CONTAS A PAGAR
 # ==========================================
-def lancar_folha_contas_a_pagar(empresa_id: str, dados: LancarFolhaInput) -> LancarFolhaResponse:
-    # Busca funcionários ativos da oficina
+_JORNADA_DIARIA_HORAS = 8.0
+
+
+def _parse_mes_referencia(mes_referencia: str) -> tuple[int, int]:
+    partes = (mes_referencia or "").strip().split("/")
+    if len(partes) != 2 or not partes[0].isdigit() or not partes[1].isdigit():
+        raise HTTPException(status_code=422, detail="Mês de referência: use o formato MM/AAAA, por exemplo 10/2026.")
+    mes, ano = int(partes[0]), int(partes[1])
+    if not (1 <= mes <= 12 and 2000 <= ano <= 2199):
+        raise HTTPException(status_code=422, detail="Mês de referência: use o formato MM/AAAA, por exemplo 10/2026.")
+    return mes, ano
+
+
+def _segundos_hora(hora_str: str) -> Optional[int]:
+    partes = (hora_str or "").strip().split(":")
+    if len(partes) < 2:
+        return None
+    try:
+        h = int(partes[0])
+        m = int(partes[1])
+        s = int(partes[2]) if len(partes) > 2 else 0
+    except ValueError:
+        return None
+    return h * 3600 + m * 60 + s
+
+
+def _calcular_horas_extras(pontos: list[dict], jornada_horas: float = _JORNADA_DIARIA_HORAS) -> float:
+    por_dia: dict[str, dict[str, list[int]]] = {}
+    for p in pontos:
+        dia = str(p.get("data") or "")[:10]
+        tipo = p.get("tipo")
+        seg = _segundos_hora(str(p.get("hora") or ""))
+        if not dia or not tipo or seg is None:
+            continue
+        por_dia.setdefault(dia, {}).setdefault(tipo, []).append(seg)
+
+    total_extras = 0.0
+    for regs in por_dia.values():
+        entradas = regs.get("ENTRADA")
+        saidas = regs.get("SAIDA")
+        if not entradas or not saidas:
+            continue
+        trabalhado = max(saidas) - min(entradas)
+        if trabalhado <= 0:
+            continue
+        almoco_sai = regs.get("ALMOCO_SAIDA")
+        almoco_ret = regs.get("ALMOCO_RETORNO")
+        if almoco_sai and almoco_ret:
+            intervalo = min(almoco_ret) - max(almoco_sai)
+            if intervalo > 0:
+                trabalhado -= intervalo
+        horas_dia = max(0.0, trabalhado / 3600.0)
+        if horas_dia > jornada_horas:
+            total_extras += horas_dia - jornada_horas
+    return round(total_extras, 2)
+
+
+def _vendas_pagas_no_mes(empresa_id: str, mes: int, ano: int) -> dict[str, tuple[float, float]]:
+    linhas = supabase.table("ordens_servico").select(
+        "mecanico_responsavel_id, total_mao_obra, total_pecas, data_fechamento, data_abertura"
+    ).eq("empresa_id", empresa_id).eq("status", "PAGO").execute().data or []
+
+    totais: dict[str, tuple[float, float]] = {}
+    for row in linhas:
+        mec_id = row.get("mecanico_responsavel_id")
+        ref = row.get("data_fechamento") or row.get("data_abertura")
+        if not mec_id or not ref:
+            continue
+        try:
+            dt = para_br(str(ref))
+        except (ValueError, TypeError):
+            continue
+        if dt.month != mes or dt.year != ano:
+            continue
+        mo, peca = totais.get(str(mec_id), (0.0, 0.0))
+        totais[str(mec_id)] = (
+            mo + float(row.get("total_mao_obra") or 0.0),
+            peca + float(row.get("total_pecas") or 0.0),
+        )
+    return totais
+
+
+def calcular_previa_folha(empresa_id: str, mes_referencia: str) -> FolhaPreviaResponse:
+    mes, ano = _parse_mes_referencia(mes_referencia)
     usuarios = supabase.table("usuarios").select(
-        "id, nome, cargo, salario_base, vale_transporte, vale_refeicao"
+        "id, nome, cargo, salario_base, vale_transporte, vale_refeicao, "
+        "comissao_servico_pct, comissao_peca_pct, paga_hora_extra, valor_hora_extra"
     ).eq("empresa_id", empresa_id).eq("ativo", True).execute().data or []
 
     if not usuarios:
         raise HTTPException(status_code=400, detail="Nenhum colaborador ativo cadastrado para gerar folha.")
 
+    vendas_por_mec = _vendas_pagas_no_mes(empresa_id, mes, ano)
+
+    pontos_por_usuario: dict[str, list[dict]] = {}
+    if any(u.get("paga_hora_extra") and float(u.get("valor_hora_extra") or 0.0) > 0 for u in usuarios):
+        ultimo_dia = calendar.monthrange(ano, mes)[1]
+        inicio_mes = f"{ano:04d}-{mes:02d}-01"
+        fim_mes = f"{ano:04d}-{mes:02d}-{ultimo_dia:02d}"
+        pontos = supabase.table("pontos_eletronicos").select(
+            "usuario_id, data, hora, tipo"
+        ).eq("empresa_id", empresa_id).gte("data", inicio_mes).lte("data", fim_mes).execute().data or []
+        for p in pontos:
+            uid = p.get("usuario_id")
+            if uid:
+                pontos_por_usuario.setdefault(str(uid), []).append(p)
+
+    colaboradores: list[FolhaColaboradorPrevia] = []
     total_folha = 0.0
     for u in usuarios:
+        uid = str(u.get("id") or "00000000-0000-0000-0000-000000000000")
         salario = float(u.get("salario_base") or 0.0)
-        vt = float(u.get("vale_transporte") or 0.0) if dados.incluir_vales else 0.0
-        vr = float(u.get("vale_refeicao") or 0.0) if dados.incluir_vales else 0.0
-        total_folha += (salario + vt + vr)
+        vt = float(u.get("vale_transporte") or 0.0)
+        vr = float(u.get("vale_refeicao") or 0.0)
+        pct_serv = float(u.get("comissao_servico_pct") or 0.0)
+        pct_peca = float(u.get("comissao_peca_pct") or 0.0)
+        mo_mec, pecas_mec = vendas_por_mec.get(uid, (0.0, 0.0))
+        com_serv = round(mo_mec * (pct_serv / 100.0), 2)
+        com_peca = round(pecas_mec * (pct_peca / 100.0), 2)
+        total_com = round(com_serv + com_peca, 2)
+
+        horas_extras = 0.0
+        valor_he = 0.0
+        valor_hora_extra = float(u.get("valor_hora_extra") or 0.0)
+        if u.get("paga_hora_extra") and valor_hora_extra > 0:
+            horas_extras = _calcular_horas_extras(pontos_por_usuario.get(uid, []))
+            valor_he = round(horas_extras * valor_hora_extra, 2)
+
+        liquido = round(salario + vt + vr + total_com + valor_he, 2)
+        total_folha += liquido
+        colaboradores.append(
+            FolhaColaboradorPrevia(
+                usuario_id=uid,
+                nome=u.get("nome") or "",
+                cargo=u.get("cargo"),
+                salario_base=round(salario, 2),
+                vale_transporte=round(vt, 2),
+                vale_refeicao=round(vr, 2),
+                comissao_servico_pct=pct_serv,
+                comissao_peca_pct=pct_peca,
+                comissao_servico=com_serv,
+                comissao_peca=com_peca,
+                total_comissoes=total_com,
+                horas_extras=horas_extras,
+                valor_horas_extras=valor_he,
+                total_liquido=liquido,
+            )
+        )
+
+    return FolhaPreviaResponse(
+        mes_referencia=f"{mes:02d}/{ano:04d}",
+        total_funcionarios=len(colaboradores),
+        valor_total_folha=round(total_folha, 2),
+        colaboradores=colaboradores,
+    )
+
+
+def lancar_folha_contas_a_pagar(empresa_id: str, dados: LancarFolhaInput) -> LancarFolhaResponse:
+    previa = calcular_previa_folha(empresa_id, dados.mes_referencia)
+
+    total_folha = 0.0
+    for colab in previa.colaboradores:
+        vales = (colab.vale_transporte + colab.vale_refeicao) if dados.incluir_vales else 0.0
+        total_folha += colab.salario_base + vales + colab.total_comissoes + colab.valor_horas_extras
+    total_folha = round(total_folha, 2)
 
     if total_folha <= 0:
         raise HTTPException(status_code=400, detail="O valor total da folha calculada é R$ 0,00.")
@@ -269,10 +421,13 @@ def lancar_folha_contas_a_pagar(empresa_id: str, dados: LancarFolhaInput) -> Lan
         "tipo": "DESPESA",
         "categoria": "FOLHA_PAGAMENTO",
         "descricao": descricao,
-        "valor": round(total_folha, 2),
+        "valor": total_folha,
         "data_vencimento": str(vencimento),
         "status": "PENDENTE",
-        "observacoes": f"Lançamento automático de folha ({len(usuarios)} funcionários). Inclui vales: {'Sim' if dados.incluir_vales else 'Não'}."
+        "observacoes": (
+            f"Lançamento automático de folha ({previa.total_funcionarios} funcionários). "
+            f"Inclui vales: {'Sim' if dados.incluir_vales else 'Não'}."
+        ),
     }
 
     res_trans = supabase.table("transacoes_financeiras").insert(transacao_data).execute()
@@ -283,8 +438,8 @@ def lancar_folha_contas_a_pagar(empresa_id: str, dados: LancarFolhaInput) -> Lan
 
     return LancarFolhaResponse(
         sucesso=True,
-        total_funcionarios=len(usuarios),
-        valor_total_folha=round(total_folha, 2),
+        total_funcionarios=previa.total_funcionarios,
+        valor_total_folha=total_folha,
         transacao_id=transacao["id"],
         mensagem=f"Folha de R$ {total_folha:,.2f} lançada com sucesso no Contas a Pagar com vencimento em {vencimento.strftime('%d/%m/%Y')}."
     )
