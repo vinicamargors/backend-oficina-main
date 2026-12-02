@@ -53,6 +53,7 @@ CREATE TABLE public.configuracoes_empresa (
   comissao_global_peca_pct    numeric DEFAULT 5.0,
   paga_hora_extra_padrao      boolean DEFAULT true,
   valor_hora_extra_padrao     numeric DEFAULT 25.0,
+  margem_padrao_pct           numeric DEFAULT NULL,
   updated_at                  timestamptz NOT NULL DEFAULT now()
 );
 
@@ -198,7 +199,7 @@ CREATE TABLE public.os_itens (
   tipo           text NOT NULL CHECK (tipo IN ('PECA','MAO_OBRA','TERCEIRIZADO')),
   nome_item      text NOT NULL,
   quantidade     integer NOT NULL DEFAULT 1,
-  custo_unitario numeric NOT NULL DEFAULT 0.00,
+  custo_unitario numeric,
   venda_unitario numeric NOT NULL DEFAULT 0.00,
   criado_em      timestamptz DEFAULT now()
 );

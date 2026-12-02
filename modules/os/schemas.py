@@ -24,15 +24,15 @@ class OSItemCreate(BaseModel):
     tipo: Literal['PECA', 'MAO_OBRA', 'TERCEIRIZADO']
     nome_item: str = Field(..., max_length=200)
     quantidade: int = Field(default=1, gt=0)
-    custo_unitario: float = Field(default=0.0)
-    venda_unitario: float = Field(default=0.0)
+    custo_unitario: Optional[float] = Field(default=None, ge=0)
+    venda_unitario: float = Field(default=0.0, ge=0)
 
 class OSItemUpdate(BaseModel):
     tipo: Optional[Literal['PECA', 'MAO_OBRA', 'TERCEIRIZADO']] = None
     nome_item: Optional[str] = Field(None, max_length=200)
     quantidade: Optional[int] = Field(default=None, gt=0)
-    custo_unitario: Optional[float] = None
-    venda_unitario: Optional[float] = None
+    custo_unitario: Optional[float] = Field(default=None, ge=0)
+    venda_unitario: Optional[float] = Field(default=None, ge=0)
 
 
 class OSDossieResponse(BaseModel):
