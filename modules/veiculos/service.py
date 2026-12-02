@@ -1,10 +1,17 @@
 import os
+import re
 import httpx
 from fastapi import HTTPException
 from core.database import supabase
 from core.security import garantir_da_empresa
 from core.paginacao import or_ilike, pagina
 from .schemas import VeiculoCreate, VeiculoUpdate
+
+def normalizar_placa(placa: str) -> str:
+    limpa = re.sub(r"[^A-Z0-9]", "", (placa or "").upper())
+    if len(limpa) != 7:
+        raise HTTPException(status_code=422, detail="Placa: informe exatamente 7 caracteres (sem hífen).")
+    return limpa
 
 http_client = httpx.AsyncClient(timeout=5.0)
 
@@ -50,13 +57,13 @@ def obter_veiculo_por_id(veiculo_id: str, empresa_id: str):
 
 def criar_veiculo(dados: VeiculoCreate):
     garantir_da_empresa("clientes", dados.cliente_id, str(dados.empresa_id), "Cliente")
-    dados.placa = dados.placa.upper().strip()
+    dados.placa = normalizar_placa(dados.placa)
     response = supabase.table("veiculos").insert(dados.model_dump(mode='json')).execute()
     return response.data[0]
 
 def atualizar_veiculo(veiculo_id: str, empresa_id: str, dados: VeiculoUpdate):
-    if dados.placa:
-        dados.placa = dados.placa.upper().strip()
+    if dados.placa is not None:
+        dados.placa = normalizar_placa(dados.placa)
 
     campos_alterados = dados.model_dump(exclude_unset=True, mode='json')
     if not campos_alterados:

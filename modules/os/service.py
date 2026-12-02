@@ -80,16 +80,25 @@ def recalcular_totais_os(os_id: str):
 
     total_pecas = sum(i["quantidade"] * i["venda_unitario"] for i in itens if i["tipo"] in ["PECA", "TERCEIRIZADO"])
     total_mao_obra = sum(i["quantidade"] * i["venda_unitario"] for i in itens if i["tipo"] == "MAO_OBRA")
-    custo_total = sum(i["quantidade"] * i["custo_unitario"] for i in itens if i["tipo"] != "MAO_OBRA")
+
+    # Item de peça/terceirizado sem custo informado (None) não entra no cálculo de lucro para evitar lucro fictício.
+    lucro = 0.0
+    for i in itens:
+        qtd = i["quantidade"]
+        venda = float(i["venda_unitario"] or 0.0)
+        custo = i.get("custo_unitario")
+        if i["tipo"] == "MAO_OBRA":
+            lucro += qtd * (venda - float(custo or 0.0))
+        elif custo is not None:
+            lucro += qtd * (venda - float(custo))
 
     venda_total = total_pecas + total_mao_obra
-    lucro = venda_total - custo_total
 
     supabase.table("ordens_servico").update({
         "total_pecas": total_pecas,
         "total_mao_obra": total_mao_obra,
         "total_geral": venda_total,
-        "lucro_estimado": lucro
+        "lucro_estimado": round(lucro, 2),
     }).eq("id", os_id).execute()
 
 def _sincronizar_km_veiculo(veiculo_id: str, empresa_id: str, km_novo: int):

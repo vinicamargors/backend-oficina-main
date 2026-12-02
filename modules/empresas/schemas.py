@@ -43,6 +43,7 @@ class ConfigUpdate(BaseModel):
     comissao_global_peca_pct: Optional[float] = None
     paga_hora_extra_padrao: Optional[bool] = None
     valor_hora_extra_padrao: Optional[float] = None
+    margem_padrao_pct: Optional[float] = Field(None, ge=0, le=1000)
 
 class ConfiguracoesResponse(ConfigUpdate):
     id: Optional[UUID] = None
