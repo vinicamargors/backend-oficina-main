@@ -23,6 +23,7 @@ class ResultadoAssinatura:
     customer_id: str
     subscription_id: str
     checkout_url: Optional[str] = None
+    client_secret: Optional[str] = None
     payment_id: Optional[str] = None
     status: str = "PENDENTE"
 
@@ -32,6 +33,7 @@ class ResultadoCobranca:
     customer_id: str
     payment_id: str
     checkout_url: Optional[str] = None
+    client_secret: Optional[str] = None
     status: str = "PENDENTE"
 
 

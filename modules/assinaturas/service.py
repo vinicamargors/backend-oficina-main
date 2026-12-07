@@ -252,6 +252,7 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
 
     return {
         "checkout_url": res.checkout_url,
+        "client_secret": res.client_secret,
         "payment_id": res.payment_id,
         "subscription_id": res.subscription_id,
     }
@@ -607,4 +608,4 @@ def admin_gerar_link_cobranca(empresa_id: str, dados: AdminLinkCobrancaRequest) 
         }
     ).execute()
 
-    return {"checkout_url": res.checkout_url, "payment_id": res.payment_id}
+    return {"checkout_url": res.checkout_url, "client_secret": res.client_secret, "payment_id": res.payment_id}

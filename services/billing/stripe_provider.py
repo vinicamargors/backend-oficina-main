@@ -35,21 +35,18 @@ class StripeProvider(BillingProvider):
         self,
         secret_key: Optional[str] = None,
         webhook_secret: Optional[str] = None,
-        success_url: Optional[str] = None,
-        cancel_url: Optional[str] = None,
+        return_url: Optional[str] = None,
     ):
         self.secret_key = (secret_key if secret_key is not None else os.getenv("STRIPE_SECRET_KEY", "")).strip()
         self.webhook_secret = (
             webhook_secret if webhook_secret is not None else os.getenv("STRIPE_WEBHOOK_SECRET", "")
         ).strip()
         frontend_base = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
-        self.success_url = (
-            success_url
-            or os.getenv("STRIPE_SUCCESS_URL", f"{frontend_base}/?tab=oficina&checkout=sucesso")
-        ).strip()
-        self.cancel_url = (
-            cancel_url
-            or os.getenv("STRIPE_CANCEL_URL", f"{frontend_base}/?tab=oficina&checkout=cancelado")
+        self.return_url = (
+            return_url
+            or os.getenv("STRIPE_RETURN_URL")
+            or os.getenv("STRIPE_SUCCESS_URL")
+            or f"{frontend_base}/?tab=oficina&checkout=sucesso&session_id={{CHECKOUT_SESSION_ID}}"
         ).strip()
         self.base_url = "https://api.stripe.com/v1"
 
@@ -140,10 +137,17 @@ class StripeProvider(BillingProvider):
             "POST",
             "/checkout/sessions",
             data={
+                "ui_mode": "form",
                 "mode": "subscription",
+                "billing_address_collection": "auto",
+                "phone_number_collection[enabled]": "false",
+                "automatic_tax[enabled]": "false",
+                "payment_method_collection": "always",
+                "submit_type": "auto",
+                "integration_identifier": "custom_embedded_web_0001",
                 "customer": customer_id,
                 "client_reference_id": empresa_id,
-                "payment_method_types[0]": "card",
+                "allowed_payment_method_types[0]": "card",
                 "line_items[0][price_data][currency]": "brl",
                 "line_items[0][price_data][product_data][name]": f"Mecanify — Plano {plano_nome}",
                 "line_items[0][price_data][unit_amount]": str(centavos),
@@ -152,15 +156,14 @@ class StripeProvider(BillingProvider):
                 "subscription_data[metadata][empresa_id]": empresa_id,
                 "subscription_data[metadata][plano_nome]": plano_nome,
                 "subscription_data[metadata][ciclo]": ciclo,
-                "locale": "pt-BR",
-                "success_url": self.success_url,
-                "cancel_url": self.cancel_url,
+                "return_url": self.return_url,
             },
         )
         return ResultadoAssinatura(
             customer_id=customer_id,
             subscription_id=session.get("subscription") or "",
             checkout_url=session.get("url"),
+            client_secret=session.get("client_secret"),
             payment_id=session.get("id"),
             status="PENDENTE",
         )
@@ -227,24 +230,29 @@ class StripeProvider(BillingProvider):
             "POST",
             "/checkout/sessions",
             data={
+                "ui_mode": "form",
                 "mode": "payment",
+                "billing_address_collection": "auto",
+                "phone_number_collection[enabled]": "false",
+                "automatic_tax[enabled]": "false",
+                "submit_type": "auto",
+                "integration_identifier": "custom_embedded_web_0001",
                 "customer": customer_id,
                 "client_reference_id": empresa_id,
-                "payment_method_types[0]": "card",
+                "allowed_payment_method_types[0]": "card",
                 "line_items[0][price_data][currency]": "brl",
                 "line_items[0][price_data][product_data][name]": descricao[:120],
                 "line_items[0][price_data][unit_amount]": str(centavos),
                 "line_items[0][quantity]": "1",
                 "metadata[empresa_id]": empresa_id,
-                "locale": "pt-BR",
-                "success_url": self.success_url,
-                "cancel_url": self.cancel_url,
+                "return_url": self.return_url,
             },
         )
         return ResultadoCobranca(
             customer_id=customer_id,
             payment_id=session["id"],
             checkout_url=session.get("url"),
+            client_secret=session.get("client_secret"),
             status="PENDING",
         )
 

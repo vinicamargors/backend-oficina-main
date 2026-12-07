@@ -334,8 +334,7 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
     prov = StripeProvider(
         secret_key="sk_test_123",
         webhook_secret="whsec_segredo_teste",
-        success_url="http://localhost:5173/?tab=oficina&checkout=sucesso",
-        cancel_url="http://localhost:5173/?tab=oficina&checkout=cancelado",
+        return_url="http://localhost:5173/?tab=oficina&checkout=sucesso&session_id={CHECKOUT_SESSION_ID}",
     )
     chamadas = []
 
@@ -344,7 +343,7 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
         if path == "/customers/search":
             return {"data": [{"id": "cus_stripe_1"}]}
         if path == "/checkout/sessions":
-            return {"id": "cs_test_999", "url": "https://checkout.stripe.com/c/pay/cs_test_999"}
+            return {"id": "cs_test_999", "client_secret": "cs_test_999_secret_abc"}
         return {}
 
     monkeypatch.setattr(prov, "_request", fake_request)
@@ -362,9 +361,19 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
         forma_pagamento="CARTAO",
         primeiro_vencimento="2026-12-10",
     )
-    assert res.checkout_url == "https://checkout.stripe.com/c/pay/cs_test_999"
-    assert chamadas[-1][2]["line_items[0][price_data][unit_amount]"] == "12999"
-    assert chamadas[-1][2]["mode"] == "subscription"
+    assert res.client_secret == "cs_test_999_secret_abc"
+    enviado = chamadas[-1][2]
+    assert enviado["ui_mode"] == "form"
+    assert enviado["mode"] == "subscription"
+    assert enviado["billing_address_collection"] == "auto"
+    assert enviado["phone_number_collection[enabled]"] == "false"
+    assert enviado["automatic_tax[enabled]"] == "false"
+    assert enviado["payment_method_collection"] == "always"
+    assert enviado["submit_type"] == "auto"
+    assert enviado["integration_identifier"] == "custom_embedded_web_0001"
+    assert enviado["return_url"].endswith("session_id={CHECKOUT_SESSION_ID}")
+    assert "success_url" not in enviado and "cancel_url" not in enviado and "locale" not in enviado
+    assert enviado["line_items[0][price_data][unit_amount]"] == "12999"
 
     corpo = b'{"type":"invoice.paid","data":{"object":{"id":"in_1","subscription":"sub_1","amount_paid":12999,"parent":{"subscription_details":{"metadata":{"empresa_id":"emp_1"}}}}}}'
     ts = "1700000000"
