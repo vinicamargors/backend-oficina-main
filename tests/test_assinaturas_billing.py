@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 from core import assinaturas as core_ass
 from modules.assinaturas import schemas, service
 from services.billing.asaas import AsaasProvider
+from services.billing.stripe_provider import StripeProvider
 
 
 class _Chain:
@@ -324,3 +325,70 @@ def test_permissoes_rotas_assinaturas(monkeypatch):
         assert cli.get("/api/v1/admin/assinaturas").status_code == 200
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
+    import hashlib
+    import hmac
+
+    prov = StripeProvider(
+        secret_key="sk_test_123",
+        webhook_secret="whsec_segredo_teste",
+        success_url="http://localhost:5173/?tab=oficina&checkout=sucesso",
+        cancel_url="http://localhost:5173/?tab=oficina&checkout=cancelado",
+    )
+    chamadas = []
+
+    def fake_request(method, path, *, data=None, params=None):
+        chamadas.append((method, path, data, params))
+        if path == "/customers/search":
+            return {"data": [{"id": "cus_stripe_1"}]}
+        if path == "/checkout/sessions":
+            return {"id": "cs_test_999", "url": "https://checkout.stripe.com/c/pay/cs_test_999"}
+        return {}
+
+    monkeypatch.setattr(prov, "_request", fake_request)
+    cid = prov.garantir_cliente(
+        service.ClienteBilling(empresa_id="emp_1", nome="Oficina Mecanify", cpf_cnpj="12345678000190")
+    )
+    assert cid == "cus_stripe_1"
+
+    res = prov.criar_assinatura(
+        customer_id=cid,
+        empresa_id="emp_1",
+        plano_nome="PRO",
+        valor=129.99,
+        ciclo="MENSAL",
+        forma_pagamento="CARTAO",
+        primeiro_vencimento="2026-12-10",
+    )
+    assert res.checkout_url == "https://checkout.stripe.com/c/pay/cs_test_999"
+    assert chamadas[-1][2]["line_items[0][price_data][unit_amount]"] == "12999"
+    assert chamadas[-1][2]["mode"] == "subscription"
+
+    corpo = b'{"type":"invoice.paid","data":{"object":{"id":"in_1","subscription":"sub_1","amount_paid":12999,"parent":{"subscription_details":{"metadata":{"empresa_id":"emp_1"}}}}}}'
+    ts = "1700000000"
+    v1 = hmac.new(b"whsec_segredo_teste", f"{ts}.".encode() + corpo, hashlib.sha256).hexdigest()
+    prov.validar_webhook({"Stripe-Signature": f"t={ts},v1={v1}"}, corpo)
+
+    with pytest.raises(HTTPException) as err:
+        prov.validar_webhook({"Stripe-Signature": f"t={ts},v1=assinatura_invalida"}, corpo)
+    assert err.value.status_code == 401
+
+    ev = prov.interpretar_evento(
+        {
+            "type": "invoice.paid",
+            "data": {
+                "object": {
+                    "id": "in_1",
+                    "subscription": "sub_1",
+                    "amount_paid": 12999,
+                    "parent": {"subscription_details": {"metadata": {"empresa_id": "emp_1"}}},
+                }
+            },
+        }
+    )
+    assert ev.event_type == "PAYMENT_CONFIRMED"
+    assert ev.valor == 129.99
+    assert ev.subscription_id == "sub_1"
+    assert ev.empresa_id == "emp_1"

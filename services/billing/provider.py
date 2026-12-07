@@ -99,7 +99,7 @@ class BillingProvider(ABC):
         """Gera uma fatura avulsa (Cartão ou PIX) no gateway."""
 
     @abstractmethod
-    def validar_webhook(self, headers: Mapping[str, str]) -> None:
+    def validar_webhook(self, headers: Mapping[str, str], raw_body: bytes = b"") -> None:
         """Valida autenticidade da requisição de webhook."""
 
     @abstractmethod

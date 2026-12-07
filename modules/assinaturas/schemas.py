@@ -40,7 +40,7 @@ class PagamentoAssinaturaResponse(BaseModel):
 class CheckoutAssinaturaRequest(BaseModel):
     plano_slug: str = Field(..., min_length=1, max_length=50)
     ciclo: CicloAssinatura = "MENSAL"
-    forma_pagamento: FormaCheckout = "PIX"
+    forma_pagamento: FormaCheckout = "CARTAO"
 
 
 class TrocarPlanoRequest(BaseModel):
@@ -67,5 +67,5 @@ class AdminAtualizarAssinaturaRequest(BaseModel):
 class AdminLinkCobrancaRequest(BaseModel):
     valor: float = Field(..., gt=0)
     descricao: str = Field(..., min_length=3, max_length=200)
-    forma_pagamento: FormaCheckout = "PIX"
+    forma_pagamento: FormaCheckout = "CARTAO"
     vencimento: Optional[date] = None

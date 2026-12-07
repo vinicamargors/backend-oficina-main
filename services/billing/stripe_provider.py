@@ -1,0 +1,331 @@
+"""Integração com o gateway Stripe Brasil (Checkout hospedado com nome da marca, cartão recorrente)."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import os
+import re
+from typing import Any, Mapping, Optional
+
+import httpx
+from fastapi import HTTPException
+
+from .provider import (
+    BillingProvider,
+    CicloAssinatura,
+    ClienteBilling,
+    EventoWebhookBilling,
+    FormaCheckout,
+    ResultadoAssinatura,
+    ResultadoCobranca,
+)
+
+_log = logging.getLogger("mecanify.billing")
+
+
+def _apenas_digitos(valor: Optional[str]) -> str:
+    return re.sub(r"\D", "", valor or "")
+
+
+class StripeProvider(BillingProvider):
+    nome = "stripe"
+
+    def __init__(
+        self,
+        secret_key: Optional[str] = None,
+        webhook_secret: Optional[str] = None,
+        success_url: Optional[str] = None,
+        cancel_url: Optional[str] = None,
+    ):
+        self.secret_key = (secret_key if secret_key is not None else os.getenv("STRIPE_SECRET_KEY", "")).strip()
+        self.webhook_secret = (
+            webhook_secret if webhook_secret is not None else os.getenv("STRIPE_WEBHOOK_SECRET", "")
+        ).strip()
+        frontend_base = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+        self.success_url = (
+            success_url
+            or os.getenv("STRIPE_SUCCESS_URL", f"{frontend_base}/?tab=oficina&checkout=sucesso")
+        ).strip()
+        self.cancel_url = (
+            cancel_url
+            or os.getenv("STRIPE_CANCEL_URL", f"{frontend_base}/?tab=oficina&checkout=cancelado")
+        ).strip()
+        self.base_url = "https://api.stripe.com/v1"
+
+    def _headers(self) -> dict[str, str]:
+        if not self.secret_key:
+            raise HTTPException(
+                status_code=503,
+                detail="Gateway de pagamento Stripe não configurado no servidor (STRIPE_SECRET_KEY ausente).",
+            )
+        return {
+            "Authorization": f"Bearer {self.secret_key}",
+        }
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            with httpx.Client(timeout=20.0) as cli:
+                resp = cli.request(
+                    method,
+                    f"{self.base_url}{path}",
+                    headers=self._headers(),
+                    data=data,
+                    params=params,
+                )
+        except httpx.HTTPError as exc:
+            _log.warning("Falha HTTP ao falar com a Stripe (%s %s): %r", method, path, exc)
+            raise HTTPException(
+                status_code=502,
+                detail="Não foi possível conectar ao gateway de pagamento. Tente novamente.",
+            )
+
+        if resp.status_code >= 400:
+            try:
+                msg = (resp.json().get("error") or {}).get("message") or resp.text[:200]
+            except Exception:
+                msg = resp.text[:200]
+            _log.error("Stripe rejeitou %s %s (%s): %s", method, path, resp.status_code, msg)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Gateway recusou a operação: {msg or 'erro desconhecido'}.",
+            )
+        return resp.json() if resp.content else {}
+
+    def garantir_cliente(self, cliente: ClienteBilling) -> str:
+        busca = self._request(
+            "GET",
+            "/customers/search",
+            params={"query": f"metadata['empresa_id']:'{cliente.empresa_id}'", "limit": 1},
+        )
+        existentes = busca.get("data") or []
+        if existentes:
+            return existentes[0]["id"]
+
+        payload: dict[str, Any] = {
+            "name": cliente.nome[:100],
+            "metadata[empresa_id]": cliente.empresa_id,
+            "metadata[cpf_cnpj]": _apenas_digitos(cliente.cpf_cnpj),
+        }
+        if cliente.email:
+            payload["email"] = cliente.email
+        if cliente.telefone:
+            payload["phone"] = cliente.telefone
+
+        criado = self._request("POST", "/customers", data=payload)
+        return criado["id"]
+
+    def criar_assinatura(
+        self,
+        *,
+        customer_id: str,
+        empresa_id: str,
+        plano_nome: str,
+        valor: float,
+        ciclo: CicloAssinatura,
+        forma_pagamento: FormaCheckout,
+        primeiro_vencimento: str,
+    ) -> ResultadoAssinatura:
+        interval = "year" if ciclo == "ANUAL" else "month"
+        centavos = int(round(float(valor) * 100))
+
+        session = self._request(
+            "POST",
+            "/checkout/sessions",
+            data={
+                "mode": "subscription",
+                "customer": customer_id,
+                "client_reference_id": empresa_id,
+                "payment_method_types[0]": "card",
+                "line_items[0][price_data][currency]": "brl",
+                "line_items[0][price_data][product_data][name]": f"Mecanify — Plano {plano_nome}",
+                "line_items[0][price_data][unit_amount]": str(centavos),
+                "line_items[0][price_data][recurring][interval]": interval,
+                "line_items[0][quantity]": "1",
+                "subscription_data[metadata][empresa_id]": empresa_id,
+                "subscription_data[metadata][plano_nome]": plano_nome,
+                "subscription_data[metadata][ciclo]": ciclo,
+                "locale": "pt-BR",
+                "success_url": self.success_url,
+                "cancel_url": self.cancel_url,
+            },
+        )
+        return ResultadoAssinatura(
+            customer_id=customer_id,
+            subscription_id=session.get("subscription") or "",
+            checkout_url=session.get("url"),
+            payment_id=session.get("id"),
+            status="PENDENTE",
+        )
+
+    def atualizar_assinatura(
+        self,
+        *,
+        subscription_id: str,
+        valor: float,
+        ciclo: CicloAssinatura,
+        descricao: Optional[str] = None,
+    ) -> None:
+        if not subscription_id or not subscription_id.startswith("sub_"):
+            return
+        sub = self._request("GET", f"/subscriptions/{subscription_id}")
+        items = ((sub.get("items") or {}).get("data") or [])
+        if not items:
+            return
+        item_id = items[0]["id"]
+        centavos = int(round(float(valor) * 100))
+        interval = "year" if ciclo == "ANUAL" else "month"
+
+        preco = self._request(
+            "POST",
+            "/prices",
+            data={
+                "currency": "brl",
+                "unit_amount": str(centavos),
+                "recurring[interval]": interval,
+                "product_data[name]": (descricao or "Assinatura Mecanify")[:120],
+            },
+        )
+        self._request(
+            "POST",
+            f"/subscriptions/{subscription_id}",
+            data={
+                "items[0][id]": item_id,
+                "items[0][price]": preco["id"],
+                "proration_behavior": "none",
+            },
+        )
+
+    def cancelar_assinatura(self, subscription_id: str) -> None:
+        if not subscription_id or not subscription_id.startswith("sub_"):
+            return
+        self._request(
+            "POST",
+            f"/subscriptions/{subscription_id}",
+            data={"cancel_at_period_end": "true"},
+        )
+
+    def criar_cobranca_avulsa(
+        self,
+        *,
+        customer_id: str,
+        empresa_id: str,
+        descricao: str,
+        valor: float,
+        forma_pagamento: FormaCheckout,
+        vencimento: str,
+    ) -> ResultadoCobranca:
+        centavos = int(round(float(valor) * 100))
+        session = self._request(
+            "POST",
+            "/checkout/sessions",
+            data={
+                "mode": "payment",
+                "customer": customer_id,
+                "client_reference_id": empresa_id,
+                "payment_method_types[0]": "card",
+                "line_items[0][price_data][currency]": "brl",
+                "line_items[0][price_data][product_data][name]": descricao[:120],
+                "line_items[0][price_data][unit_amount]": str(centavos),
+                "line_items[0][quantity]": "1",
+                "metadata[empresa_id]": empresa_id,
+                "locale": "pt-BR",
+                "success_url": self.success_url,
+                "cancel_url": self.cancel_url,
+            },
+        )
+        return ResultadoCobranca(
+            customer_id=customer_id,
+            payment_id=session["id"],
+            checkout_url=session.get("url"),
+            status="PENDING",
+        )
+
+    def validar_webhook(self, headers: Mapping[str, str], raw_body: bytes = b"") -> None:
+        if not self.webhook_secret:
+            raise HTTPException(
+                status_code=503,
+                detail="Segredo do webhook Stripe não configurado (STRIPE_WEBHOOK_SECRET).",
+            )
+        sig_header = ""
+        for k, v in headers.items():
+            if k.lower() == "stripe-signature":
+                sig_header = v.strip()
+                break
+        if not sig_header:
+            raise HTTPException(status_code=401, detail="Cabeçalho Stripe-Signature ausente.")
+
+        partes: dict[str, list[str]] = {}
+        for item in sig_header.split(","):
+            if "=" in item:
+                k, v = item.split("=", 1)
+                partes.setdefault(k.strip(), []).append(v.strip())
+
+        ts_list = partes.get("t") or []
+        v1_list = partes.get("v1") or []
+        if not ts_list or not v1_list:
+            raise HTTPException(status_code=401, detail="Assinatura Stripe inválida.")
+
+        assinado = f"{ts_list[0]}.".encode("utf-8") + raw_body
+        esperado = hmac.new(self.webhook_secret.encode("utf-8"), assinado, hashlib.sha256).hexdigest()
+        if not any(hmac.compare_digest(esperado, v1) for v1 in v1_list):
+            raise HTTPException(status_code=401, detail="Assinatura do webhook Stripe não confere.")
+
+    def interpretar_evento(self, payload: dict[str, Any]) -> EventoWebhookBilling:
+        tipo = str(payload.get("type") or "").strip()
+        obj = ((payload.get("data") or {}).get("object") or {})
+        meta = obj.get("metadata") or {}
+
+        subscription_id = obj.get("subscription")
+        if not subscription_id and tipo.startswith("customer.subscription."):
+            subscription_id = obj.get("id")
+
+        empresa_id = (
+            obj.get("client_reference_id")
+            or meta.get("empresa_id")
+            or (((obj.get("parent") or {}).get("subscription_details") or {}).get("metadata") or {}).get("empresa_id")
+        )
+
+        if tipo == "checkout.session.completed":
+            status_pag = obj.get("payment_status")
+            event_type = "PAYMENT_CONFIRMED" if status_pag == "paid" else "CHECKOUT_COMPLETED"
+            valor_cents = obj.get("amount_total")
+            payment_id = obj.get("payment_intent") or obj.get("invoice") or obj.get("id")
+        elif tipo in ("invoice.paid", "invoice.payment_succeeded"):
+            event_type = "PAYMENT_CONFIRMED"
+            valor_cents = obj.get("amount_paid")
+            payment_id = obj.get("id")
+        elif tipo == "invoice.payment_failed":
+            event_type = "PAYMENT_OVERDUE"
+            valor_cents = obj.get("amount_due")
+            payment_id = obj.get("id")
+        elif tipo == "charge.refunded":
+            event_type = "PAYMENT_REFUNDED"
+            valor_cents = obj.get("amount_refunded")
+            payment_id = obj.get("payment_intent") or obj.get("id")
+        else:
+            event_type = tipo.upper()
+            valor_cents = obj.get("amount_total") or obj.get("amount_paid")
+            payment_id = obj.get("id")
+
+        valor = float(valor_cents) / 100.0 if valor_cents is not None else None
+
+        return EventoWebhookBilling(
+            event_type=event_type,
+            payment_id=payment_id,
+            subscription_id=subscription_id,
+            empresa_id=empresa_id,
+            valor=valor,
+            forma_pagamento="CARTAO",
+            checkout_url=obj.get("hosted_invoice_url") or obj.get("url"),
+            pago_em=None,
+            vencimento=None,
+            raw=payload,
+        )

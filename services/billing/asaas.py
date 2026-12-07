@@ -205,7 +205,7 @@ class AsaasProvider(BillingProvider):
             status=criada.get("status") or "PENDING",
         )
 
-    def validar_webhook(self, headers: Mapping[str, str]) -> None:
+    def validar_webhook(self, headers: Mapping[str, str], raw_body: bytes = b"") -> None:
         if not self.webhook_token:
             raise HTTPException(
                 status_code=503,

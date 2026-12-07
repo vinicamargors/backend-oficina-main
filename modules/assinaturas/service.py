@@ -188,10 +188,10 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
         raise HTTPException(status_code=400, detail="Este plano não permite checkout pago.")
 
     ass = _carregar_assinatura_crua(empresa_id)
-    provider = obter_provedor_billing("asaas")
+    provider = obter_provedor_billing()
 
     customer_id = ass.get("gateway_customer_id")
-    if not customer_id:
+    if not customer_id or ass.get("gateway_provedor") != provider.nome:
         customer_id = provider.garantir_cliente(
             ClienteBilling(
                 empresa_id=empresa_id,
@@ -202,8 +202,8 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
             )
         )
 
-    # Se havia assinatura anterior no gateway (ex.: expirada/trocando forma), encerra antes de gerar a nova
-    if ass.get("gateway_subscription_id"):
+    # Se havia assinatura anterior no mesmo gateway, cancela antes de iniciar novo checkout
+    if ass.get("gateway_subscription_id") and ass.get("gateway_provedor") == provider.nome:
         try:
             provider.cancelar_assinatura(ass["gateway_subscription_id"])
         except HTTPException:
@@ -229,7 +229,7 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
             "valor_mensal": valor,
             "gateway_provedor": provider.nome,
             "gateway_customer_id": res.customer_id,
-            "gateway_subscription_id": res.subscription_id,
+            "gateway_subscription_id": res.subscription_id or None,
             "cancelamento_agendado": False,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -376,9 +376,14 @@ def cancelar_assinatura_oficina(empresa_id: str, dados: CancelarAssinaturaReques
     }
 
 
-def processar_webhook_pagamento(provedor: str, headers: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
+def processar_webhook_pagamento(
+    provedor: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    raw_body: bytes = b"",
+) -> dict[str, Any]:
     provider = obter_provedor_billing(provedor)
-    provider.validar_webhook(headers)
+    provider.validar_webhook(headers, raw_body)
     evento = provider.interpretar_evento(payload)
 
     ass = None
@@ -409,6 +414,16 @@ def processar_webhook_pagamento(provedor: str, headers: dict[str, str], payload:
         return {"ok": True, "ignorado": True, "motivo": "Assinatura não localizada."}
 
     agora = datetime.now(timezone.utc).isoformat()
+    if evento.subscription_id and not ass.get("gateway_subscription_id"):
+        supabase.table("assinaturas").update(
+            {
+                "gateway_provedor": provider.nome,
+                "gateway_subscription_id": evento.subscription_id,
+                "updated_at": agora,
+            }
+        ).eq("id", ass["id"]).execute()
+        ass["gateway_subscription_id"] = evento.subscription_id
+
     if evento.event_type in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"):
         if evento.payment_id:
             ja_pago = (
@@ -553,8 +568,12 @@ def admin_gerar_link_cobranca(empresa_id: str, dados: AdminLinkCobrancaRequest) 
         )
 
     ass = _carregar_assinatura_crua(empresa_id)
-    provider = obter_provedor_billing("asaas")
-    customer_id = ass.get("gateway_customer_id") or provider.garantir_cliente(
+    provider = obter_provedor_billing()
+    customer_id = (
+        ass.get("gateway_customer_id")
+        if ass.get("gateway_customer_id") and ass.get("gateway_provedor") == provider.nome
+        else None
+    ) or provider.garantir_cliente(
         ClienteBilling(
             empresa_id=empresa_id,
             nome=empresa.get("razao_social") or empresa.get("nome_fantasia") or "Oficina Mecanify",

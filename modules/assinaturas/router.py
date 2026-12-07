@@ -1,3 +1,5 @@
+import json
+
 from fastapi import APIRouter, Depends, Request
 from typing import List
 from uuid import UUID
@@ -55,8 +57,9 @@ def post_cancelar(
 
 @webhooks_router.post("/pagamentos/{provedor}")
 async def post_webhook_pagamento(provedor: str, request: Request):
-    payload = await request.json()
-    return service.processar_webhook_pagamento(provedor, dict(request.headers), payload)
+    raw_body = await request.body()
+    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    return service.processar_webhook_pagamento(provedor, dict(request.headers), payload, raw_body)
 
 
 @admin_router.get("")
