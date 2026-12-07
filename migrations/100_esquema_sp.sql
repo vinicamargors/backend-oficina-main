@@ -82,38 +82,81 @@ CREATE TABLE public.usuarios (
 );
 CREATE INDEX idx_usuarios_empresa ON public.usuarios (empresa_id);
 
--- ------------------------------------------------------------------ assinaturas do SaaS (sem meio de pagamento por enquanto)
+-- ------------------------------------------------------------------ assinaturas do SaaS
+CREATE TABLE public.planos (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug              text NOT NULL UNIQUE,
+  nome              text NOT NULL,
+  descricao         text,
+  valor_mensal      numeric(10,2) NOT NULL CHECK (valor_mensal >= 0),
+  valor_anual       numeric(10,2) CHECK (valor_anual >= 0),
+  dias_gratis       integer NOT NULL DEFAULT 30 CHECK (dias_gratis >= 0),
+  dias_carencia     integer NOT NULL DEFAULT 5  CHECK (dias_carencia >= 0),
+  max_funcionarios  integer CHECK (max_funcionarios IS NULL OR max_funcionarios >= 1),
+  max_notas_mes     integer DEFAULT 0 CHECK (max_notas_mes IS NULL OR max_notas_mes >= 0),
+  max_os_mes        integer CHECK (max_os_mes IS NULL OR max_os_mes >= 1),
+  recursos          jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ativo             boolean NOT NULL DEFAULT true,
+  visivel_publico   boolean NOT NULL DEFAULT true,
+  padrao_onboarding boolean NOT NULL DEFAULT false,
+  ordem_exibicao    integer NOT NULL DEFAULT 0,
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  updated_at        timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE public.assinaturas (
-  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  empresa_id     uuid NOT NULL UNIQUE REFERENCES public.empresas(id) ON DELETE CASCADE,
-  plano          text NOT NULL DEFAULT 'basico' CHECK (plano IN ('basico','profissional')),
-  status         text NOT NULL DEFAULT 'TESTE' CHECK (status IN ('TESTE','ATIVA','ATRASADA','CANCELADA')),
-  valor_mensal   numeric NOT NULL DEFAULT 0 CHECK (valor_mensal >= 0),
-  dia_vencimento integer CHECK (dia_vencimento BETWEEN 1 AND 31),
-  inicio         date NOT NULL DEFAULT CURRENT_DATE,
-  fim            date CHECK (fim >= inicio),
-  gateway        text,
-  gateway_id     text,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now()
+  id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  empresa_id              uuid NOT NULL UNIQUE REFERENCES public.empresas(id) ON DELETE CASCADE,
+  plano                   text NOT NULL DEFAULT 'basico',
+  plano_id                uuid REFERENCES public.planos(id),
+  plano_proximo_id        uuid REFERENCES public.planos(id),
+  status                  text NOT NULL DEFAULT 'TESTE' CHECK (status IN ('TESTE','ATIVA','ATRASADA','CANCELADA')),
+  ciclo                   text NOT NULL DEFAULT 'MENSAL' CHECK (ciclo IN ('MENSAL','ANUAL')),
+  valor_mensal            numeric NOT NULL DEFAULT 0 CHECK (valor_mensal >= 0),
+  dia_vencimento          integer CHECK (dia_vencimento BETWEEN 1 AND 31),
+  inicio                  date NOT NULL DEFAULT CURRENT_DATE,
+  fim                     date CHECK (fim >= inicio),
+  limites_override        jsonb NOT NULL DEFAULT '{}'::jsonb,
+  gateway                 text,
+  gateway_id              text,
+  gateway_provedor        text,
+  gateway_customer_id     text,
+  gateway_subscription_id text,
+  cancelamento_agendado   boolean NOT NULL DEFAULT false,
+  motivo_cancelamento     text,
+  detalhes_cancelamento   jsonb,
+  cancelado_em            timestamptz,
+  created_at              timestamptz NOT NULL DEFAULT now(),
+  updated_at              timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE public.assinatura_pagamentos (
-  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  assinatura_id uuid NOT NULL REFERENCES public.assinaturas(id) ON DELETE CASCADE,
-  competencia   date NOT NULL CHECK (EXTRACT(day FROM competencia) = 1),  -- o mês, sempre no dia 1
-  valor         numeric NOT NULL CHECK (valor >= 0),
-  status        text NOT NULL DEFAULT 'PENDENTE' CHECK (status IN ('PENDENTE','PAGO','FALHOU','ESTORNADO')),
-  pago_em       timestamptz,
-  gateway_id    text,
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (assinatura_id, competencia)
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  assinatura_id      uuid NOT NULL REFERENCES public.assinaturas(id) ON DELETE CASCADE,
+  competencia        date NOT NULL CHECK (EXTRACT(day FROM competencia) = 1),  -- o mês, sempre no dia 1
+  valor              numeric NOT NULL CHECK (valor >= 0),
+  status             text NOT NULL DEFAULT 'PENDENTE' CHECK (status IN ('PENDENTE','PAGO','FALHOU','ESTORNADO')),
+  pago_em            timestamptz,
+  gateway_id         text,
+  gateway_payment_id text UNIQUE,
+  forma_pagamento    text,
+  checkout_url       text,
+  ciclo              text,
+  created_at         timestamptz NOT NULL DEFAULT now()
 );
 
--- Toda empresa nasce com uma assinatura (básico, em teste): o backend não precisa lembrar de criar.
+-- Toda empresa nasce com uma assinatura no plano padrão em teste grátis.
 CREATE FUNCTION public.fn_assinatura_padrao() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
-  AS $$ BEGIN INSERT INTO assinaturas (empresa_id) VALUES (NEW.id) ON CONFLICT DO NOTHING; RETURN NEW; END $$;
+  AS $$
+  DECLARE p RECORD;
+  BEGIN
+    SELECT id, slug, valor_mensal, dias_gratis INTO p FROM public.planos WHERE ativo = true AND padrao_onboarding = true LIMIT 1;
+    INSERT INTO assinaturas (empresa_id, plano, plano_id, status, valor_mensal, ciclo, inicio, fim)
+    VALUES (NEW.id, COALESCE(p.slug, 'basico'), p.id, 'TESTE', COALESCE(p.valor_mensal, 0), 'MENSAL', CURRENT_DATE, CURRENT_DATE + COALESCE(p.dias_gratis, 30))
+    ON CONFLICT DO NOTHING;
+    RETURN NEW;
+  END $$;
 CREATE TRIGGER trg_assinatura_padrao AFTER INSERT ON public.empresas
   FOR EACH ROW EXECUTE FUNCTION public.fn_assinatura_padrao();
 

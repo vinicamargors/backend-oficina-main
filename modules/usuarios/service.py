@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from core.errors import erro_auth
 from core.database import supabase, supabase_admin
 from core.security import limpar_telefone
-from core.assinaturas import gravar_plano
+from core.assinaturas import gravar_plano, exigir_limite_funcionarios
 from .schemas import UsuarioCreate, UsuarioUpdate
 
 _erro_auth = erro_auth
@@ -29,6 +29,8 @@ def listar_equipe(empresa_id: str):
     return supabase.table("usuarios").select(COLUNAS_EQUIPE).eq("empresa_id", empresa_id).order("nome").execute().data
 
 def criar_usuario(dados: UsuarioCreate, empresa_id: str):
+    if dados.ativo:
+        exigir_limite_funcionarios(empresa_id)
     try:
         user_auth = supabase_admin.auth.admin.create_user({
             "email": dados.email,
@@ -119,6 +121,9 @@ def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate):
     if not campos:
         return existente[0]
 
+    if campos.get("ativo") is True and not existente[0].get("ativo"):
+        exigir_limite_funcionarios(empresa_id)
+
     response = supabase.table("usuarios").update(campos).eq("id", usuario_id).eq("empresa_id", empresa_id).execute()
     if not response.data:
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
@@ -131,9 +136,12 @@ def desativar_usuario(usuario_id: str, empresa_id: str):
     return {"status": "sucesso", "detail": "Funcionário desativado com sucesso (exclusão lógica)."}
 
 def reativar_usuario(usuario_id: str, empresa_id: str):
-    response = supabase.table("usuarios").update({"ativo": True}).eq("id", usuario_id).eq("empresa_id", empresa_id).execute()
-    if not response.data:
+    existente = supabase.table("usuarios").select("id, ativo").eq("id", usuario_id).eq("empresa_id", empresa_id).execute().data
+    if not existente:
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
+    if not existente[0].get("ativo"):
+        exigir_limite_funcionarios(empresa_id)
+    supabase.table("usuarios").update({"ativo": True}).eq("id", usuario_id).eq("empresa_id", empresa_id).execute()
     return {"status": "sucesso", "detail": "Funcionário reativado com sucesso."}
 
 

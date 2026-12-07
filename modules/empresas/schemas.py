@@ -11,7 +11,7 @@ class EmpresaCreate(BaseModel):
     telefone: Optional[str] = Field(None, max_length=30)
     endereco: Optional[str] = Field(None, max_length=300)
     observacoes_os: Optional[str] = Field(None, max_length=1000)
-    plano: Literal["basico", "profissional"] = "basico"
+    plano: str = Field("basico", min_length=1, max_length=50)
     # Dados obrigatórios do Dono
     nome_dono: str = Field(..., min_length=1, max_length=100)  # usuarios.nome é varchar(100)
     email_dono: EmailStr = Field(..., max_length=255)
@@ -25,7 +25,7 @@ class EmpresaUpdate(BaseModel):
     telefone: Optional[str] = Field(None, max_length=30)
     endereco: Optional[str] = Field(None, max_length=300)
     observacoes_os: Optional[str] = Field(None, max_length=1000)
-    plano: Optional[Literal["basico", "profissional"]] = None
+    plano: Optional[str] = Field(None, min_length=1, max_length=50)
     ativo: Optional[bool] = None
 
 class ConfigUpdate(BaseModel):
