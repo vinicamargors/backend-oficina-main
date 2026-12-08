@@ -37,6 +37,10 @@ class _Chain:
         self.payload = data
         return self
 
+    def delete(self):
+        self.op = "delete"
+        return self
+
     def eq(self, k, v):
         self.filters.append(("eq", k, v))
         return self
@@ -72,6 +76,12 @@ class _Chain:
             for r in matched:
                 r.update(self.payload)
             self.store.setdefault("calls", []).append(("update", self.table_name, self.payload))
+            return SimpleNamespace(data=matched)
+
+        if self.op == "delete":
+            for r in matched:
+                rows.remove(r)
+            self.store.setdefault("calls", []).append(("delete", self.table_name, len(matched)))
             return SimpleNamespace(data=matched)
 
         if self._limit is not None:
@@ -492,3 +502,78 @@ def test_plano_teste_2_reais_so_libera_com_flag(monkeypatch):
     monkeypatch.setenv("BILLING_PLANO_TESTE", "1")
     det_com = service.obter_assinatura_detalhada(emp_id)
     assert [p["slug"] for p in det_com["planos_disponiveis"]] == ["basico", "teste"]
+
+
+def test_idempotencia_checkout_revoga_pendentes_e_confirma_sessao(monkeypatch):
+    emp_id = str(uuid4())
+    p_pro = {"id": "pp", "slug": "pro", "nome": "PRO", "valor_mensal": 129.99, "valor_anual": 1299.90, "ativo": True, "visivel_publico": True}
+    fake = _FakeSupa(
+        {
+            "empresas": [{"id": emp_id, "nome_fantasia": "Oficina Idemp", "cnpj": "12345678000190"}],
+            "planos": [p_pro],
+            "assinaturas": [
+                {
+                    "id": "a1",
+                    "empresa_id": emp_id,
+                    "plano": "pro",
+                    "plano_id": "pp",
+                    "status": "TESTE",
+                    "ciclo": "MENSAL",
+                    "valor_mensal": 129.99,
+                }
+            ],
+            "assinatura_pagamentos": [
+                {"id": "pg_antigo", "assinatura_id": "a1", "status": "PENDENTE", "gateway_payment_id": "cs_antigo_1", "valor": 129.99}
+            ],
+            "usuarios": [],
+        }
+    )
+    prov = StripeProvider(secret_key="sk_test_123", webhook_secret="whsec_123", return_url="http://localhost:5173/?tab=checkout")
+    expiradas = []
+
+    def fake_req(method, path, *, data=None, params=None):
+        if path == "/customers/search":
+            return {"data": [{"id": "cus_1"}]}
+        if path.endswith("/expire"):
+            expiradas.append(path)
+            return {"id": "cs_antigo_1", "status": "expired"}
+        if path == "/checkout/sessions" and method == "POST":
+            return {"id": "cs_novo_2", "client_secret": "cs_novo_2_secret"}
+        if path == "/checkout/sessions/cs_novo_2":
+            return {
+                "id": "cs_novo_2",
+                "client_reference_id": emp_id,
+                "status": "complete",
+                "payment_status": "paid",
+                "amount_total": 12999,
+                "payment_method_types": ["card"],
+                "payment_intent": {"id": "pi_pago_2", "payment_method_types": ["card"]},
+                "subscription": {"id": "sub_pago_2", "metadata": {"empresa_id": emp_id}},
+            }
+        return {}
+
+    monkeypatch.setattr(prov, "_request", fake_req)
+    monkeypatch.setattr(service, "supabase", fake)
+    monkeypatch.setattr(core_ass, "supabase", fake)
+    monkeypatch.setattr(service, "obter_provedor_billing", lambda *_a: prov)
+
+    # Novo checkout expira e remove pendente antigo
+    res_chk = service.iniciar_checkout(emp_id, schemas.CheckoutAssinaturaRequest(plano_slug="pro", ciclo="MENSAL", forma_pagamento="CARTAO"))
+    assert res_chk["payment_id"] == "cs_novo_2"
+    assert expiradas == ["/checkout/sessions/cs_antigo_1/expire"]
+    assert len(fake.store["assinatura_pagamentos"]) == 1
+
+    # Confirmação de sessão ativa assinatura e é idempotente se chamada de novo
+    c1 = service.confirmar_sessao_checkout(emp_id, "cs_novo_2")
+    assert c1["status"] == "PAGO"
+    assert c1["ja_confirmado"] is False
+    assert fake.store["assinaturas"][0]["status"] == "ATIVA"
+
+    c2 = service.confirmar_sessao_checkout(emp_id, "cs_novo_2")
+    assert c2["status"] == "PAGO"
+    assert c2["ja_confirmado"] is True
+
+    # Plano já ativo no mesmo ciclo bloqueia checkout duplicado com 409
+    with pytest.raises(HTTPException) as err:
+        service.iniciar_checkout(emp_id, schemas.CheckoutAssinaturaRequest(plano_slug="pro", ciclo="MENSAL", forma_pagamento="PIX"))
+    assert err.value.status_code == 409

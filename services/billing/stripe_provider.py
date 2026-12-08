@@ -46,7 +46,7 @@ class StripeProvider(BillingProvider):
             return_url
             or os.getenv("STRIPE_RETURN_URL")
             or os.getenv("STRIPE_SUCCESS_URL")
-            or f"{frontend_base}/?tab=oficina&checkout=sucesso&session_id={{CHECKOUT_SESSION_ID}}"
+            or f"{frontend_base}/?tab=checkout&checkout=sucesso&session_id={{CHECKOUT_SESSION_ID}}"
         ).strip()
         self.base_url = "https://api.stripe.com/v1"
 
@@ -267,6 +267,78 @@ class StripeProvider(BillingProvider):
             client_secret=session.get("client_secret"),
             status="PENDING",
         )
+
+    def expirar_sessao_checkout(self, session_id: str) -> None:
+        if not session_id or not str(session_id).startswith("cs_"):
+            return
+        try:
+            self._request("POST", f"/checkout/sessions/{session_id}/expire")
+        except HTTPException:
+            # Sessão já concluída ou expirada anteriormente — nada a fazer
+            pass
+
+    def consultar_sessao_checkout(self, session_id: str) -> dict[str, Any]:
+        sess = self._request(
+            "GET",
+            f"/checkout/sessions/{session_id}",
+            params={"expand[]": ["payment_intent", "subscription"]},
+        )
+        pi = sess.get("payment_intent")
+        pi_obj = pi if isinstance(pi, dict) else {}
+        sub = sess.get("subscription")
+        sub_id = sub.get("id") if isinstance(sub, dict) else sub
+
+        next_action = pi_obj.get("next_action") or {}
+        boleto_raw = next_action.get("boleto_display_details") or None
+        pix_raw = next_action.get("pix_display_qr_code") or None
+
+        boleto = None
+        if isinstance(boleto_raw, dict):
+            boleto = {
+                "linha_digitavel": boleto_raw.get("number"),
+                "pdf_url": boleto_raw.get("pdf"),
+                "hosted_url": boleto_raw.get("hosted_voucher_url"),
+                "expira_em": boleto_raw.get("expires_at"),
+            }
+
+        pix = None
+        if isinstance(pix_raw, dict):
+            pix = {
+                "copia_cola": pix_raw.get("data"),
+                "qr_code_url": pix_raw.get("image_url_png") or pix_raw.get("image_url_svg"),
+                "hosted_url": pix_raw.get("hosted_instructions_url"),
+                "expira_em": pix_raw.get("expires_at"),
+            }
+
+        forma = "CARTAO"
+        if boleto:
+            forma = "BOLETO"
+        elif pix:
+            forma = "PIX"
+        else:
+            pm_types = [str(m).lower() for m in (pi_obj.get("payment_method_types") or sess.get("payment_method_types") or [])]
+            if pm_types == ["pix"]:
+                forma = "PIX"
+            elif pm_types == ["boleto"]:
+                forma = "BOLETO"
+
+        meta = sess.get("metadata") or {}
+        sub_meta = (sub.get("metadata") or {}) if isinstance(sub, dict) else {}
+        empresa_id = sess.get("client_reference_id") or meta.get("empresa_id") or sub_meta.get("empresa_id")
+        amount_total = sess.get("amount_total")
+
+        return {
+            "session_id": sess.get("id") or session_id,
+            "empresa_id": empresa_id,
+            "status": sess.get("status"),
+            "payment_status": sess.get("payment_status"),
+            "subscription_id": sub_id,
+            "payment_id": pi_obj.get("id") or sess.get("id") or session_id,
+            "valor": float(amount_total) / 100.0 if amount_total is not None else None,
+            "forma_pagamento": forma,
+            "boleto": boleto,
+            "pix": pix,
+        }
 
     def validar_webhook(self, headers: Mapping[str, str], raw_body: bytes = b"") -> None:
         if not self.webhook_secret:

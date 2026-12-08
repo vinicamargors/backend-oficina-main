@@ -37,6 +37,15 @@ def post_checkout(
     return service.iniciar_checkout(str(empresa_id), dados)
 
 
+@router.post("/{empresa_id}/confirmar-sessao")
+def post_confirmar_sessao(
+    empresa_id: UUID,
+    dados: schemas.ConfirmarSessaoRequest,
+    _u: dict = Depends(exigir_cargos("DONO", "FINANCEIRO", "master")),
+):
+    return service.confirmar_sessao_checkout(str(empresa_id), dados.session_id)
+
+
 @router.post("/{empresa_id}/trocar-plano")
 def post_trocar_plano(
     empresa_id: UUID,
