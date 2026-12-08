@@ -90,6 +90,11 @@ class StripeProvider(BillingProvider):
             except Exception:
                 msg = resp.text[:200]
             _log.error("Stripe rejeitou %s %s (%s): %s", method, path, resp.status_code, msg)
+            if "legal entity tax id" in msg.lower():
+                raise HTTPException(
+                    status_code=400,
+                    detail="No Boleto, o CPF ou CNPJ do pagador não pode ser o mesmo documento titular da conta Stripe recebedora. Use outro CPF/CNPJ ou pague com Cartão ou Pix.",
+                )
             raise HTTPException(
                 status_code=502,
                 detail=f"Gateway recusou a operação: {msg or 'erro desconhecido'}.",
@@ -299,18 +304,22 @@ class StripeProvider(BillingProvider):
             or (((obj.get("parent") or {}).get("subscription_details") or {}).get("metadata") or {}).get("empresa_id")
         )
 
-        if tipo == "checkout.session.completed":
+        if tipo in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             status_pag = obj.get("payment_status")
-            event_type = "PAYMENT_CONFIRMED" if status_pag == "paid" else "CHECKOUT_COMPLETED"
+            event_type = (
+                "PAYMENT_CONFIRMED"
+                if (tipo == "checkout.session.async_payment_succeeded" or status_pag == "paid")
+                else "CHECKOUT_COMPLETED"
+            )
             valor_cents = obj.get("amount_total")
             payment_id = obj.get("payment_intent") or obj.get("invoice") or obj.get("id")
         elif tipo in ("invoice.paid", "invoice.payment_succeeded"):
             event_type = "PAYMENT_CONFIRMED"
             valor_cents = obj.get("amount_paid")
             payment_id = obj.get("id")
-        elif tipo == "invoice.payment_failed":
+        elif tipo in ("invoice.payment_failed", "checkout.session.async_payment_failed"):
             event_type = "PAYMENT_OVERDUE"
-            valor_cents = obj.get("amount_due")
+            valor_cents = obj.get("amount_due") or obj.get("amount_total")
             payment_id = obj.get("id")
         elif tipo == "charge.refunded":
             event_type = "PAYMENT_REFUNDED"
@@ -322,6 +331,8 @@ class StripeProvider(BillingProvider):
             payment_id = obj.get("id")
 
         valor = float(valor_cents) / 100.0 if valor_cents is not None else None
+        metodos = [str(m).lower() for m in (obj.get("payment_method_types") or [])]
+        forma = "PIX" if metodos == ["pix"] else ("BOLETO" if metodos == ["boleto"] else "CARTAO")
 
         return EventoWebhookBilling(
             event_type=event_type,
@@ -329,7 +340,7 @@ class StripeProvider(BillingProvider):
             subscription_id=subscription_id,
             empresa_id=empresa_id,
             valor=valor,
-            forma_pagamento="CARTAO",
+            forma_pagamento=forma,
             checkout_url=obj.get("hosted_invoice_url") or obj.get("url"),
             pago_em=None,
             vencimento=None,

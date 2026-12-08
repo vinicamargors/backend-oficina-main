@@ -401,3 +401,64 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
     assert ev.valor == 129.99
     assert ev.subscription_id == "sub_1"
     assert ev.empresa_id == "emp_1"
+
+    ev_pix = prov.interpretar_evento(
+        {
+            "type": "checkout.session.async_payment_succeeded",
+            "data": {
+                "object": {
+                    "id": "cs_pix_1",
+                    "client_reference_id": "emp_1",
+                    "amount_total": 12999,
+                    "payment_method_types": ["pix"],
+                }
+            },
+        }
+    )
+    assert ev_pix.event_type == "PAYMENT_CONFIRMED"
+    assert ev_pix.forma_pagamento == "PIX"
+
+
+def test_stripe_checkout_pix_usa_cobranca_avulsa(monkeypatch):
+    emp_id = str(uuid4())
+    plano = {"id": "pp", "slug": "pro", "nome": "PRO", "valor_mensal": 129.99, "valor_anual": 1299.90, "ativo": True, "visivel_publico": True}
+    fake = _FakeSupa(
+        {
+            "empresas": [{"id": emp_id, "nome_fantasia": "Oficina Teste", "cnpj": "12345678000190"}],
+            "planos": [plano],
+            "assinaturas": [
+                {
+                    "id": "a1",
+                    "empresa_id": emp_id,
+                    "plano": "basico",
+                    "plano_id": "pb",
+                    "status": "TESTE",
+                    "ciclo": "MENSAL",
+                }
+            ],
+            "assinatura_pagamentos": [],
+        }
+    )
+    prov = StripeProvider(secret_key="sk_test_123", webhook_secret="whsec_123", return_url="http://localhost:5173/?tab=oficina")
+    chamadas = []
+
+    def fake_req(method, path, *, data=None, params=None):
+        chamadas.append((method, path, data))
+        if path == "/customers/search":
+            return {"data": [{"id": "cus_pix_1"}]}
+        if path == "/checkout/sessions":
+            return {"id": "cs_pix_1", "client_secret": "cs_pix_secret"}
+        return {}
+
+    monkeypatch.setattr(prov, "_request", fake_req)
+    monkeypatch.setattr(service, "supabase", fake)
+    monkeypatch.setattr(core_ass, "supabase", fake)
+    monkeypatch.setattr(service, "obter_provedor_billing", lambda *_a: prov)
+
+    res = service.iniciar_checkout(
+        emp_id,
+        schemas.CheckoutAssinaturaRequest(plano_slug="pro", ciclo="MENSAL", forma_pagamento="PIX"),
+    )
+    assert res["client_secret"] == "cs_pix_secret"
+    assert res["subscription_id"] is None
+    assert chamadas[-1][2]["mode"] == "payment"

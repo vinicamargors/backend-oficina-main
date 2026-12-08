@@ -210,15 +210,28 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
             pass
 
     vencimento = (date.today() + timedelta(days=1)).isoformat()
-    res = provider.criar_assinatura(
-        customer_id=customer_id,
-        empresa_id=empresa_id,
-        plano_nome=plano["nome"],
-        valor=valor,
-        ciclo=dados.ciclo,
-        forma_pagamento=dados.forma_pagamento,
-        primeiro_vencimento=vencimento,
-    )
+    if provider.nome == "stripe" and dados.forma_pagamento == "PIX":
+        # Na Stripe Brasil, Pix fica disponível em mode="payment" (pagamento avulso por ciclo)
+        res = provider.criar_cobranca_avulsa(
+            customer_id=customer_id,
+            empresa_id=empresa_id,
+            descricao=f"Mecanify — Plano {plano['nome']} ({'Anual' if dados.ciclo == 'ANUAL' else 'Mensal'})",
+            valor=valor,
+            forma_pagamento=dados.forma_pagamento,
+            vencimento=vencimento,
+        )
+    else:
+        res = provider.criar_assinatura(
+            customer_id=customer_id,
+            empresa_id=empresa_id,
+            plano_nome=plano["nome"],
+            valor=valor,
+            ciclo=dados.ciclo,
+            forma_pagamento=dados.forma_pagamento,
+            primeiro_vencimento=vencimento,
+        )
+
+    subscription_id = getattr(res, "subscription_id", None) or None
 
     supabase.table("assinaturas").update(
         {
@@ -229,7 +242,7 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
             "valor_mensal": valor,
             "gateway_provedor": provider.nome,
             "gateway_customer_id": res.customer_id,
-            "gateway_subscription_id": res.subscription_id or None,
+            "gateway_subscription_id": subscription_id,
             "cancelamento_agendado": False,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -242,7 +255,7 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
                 "competencia": _primeiro_dia_mes(),
                 "valor": valor,
                 "status": "PENDENTE",
-                "gateway_id": res.subscription_id,
+                "gateway_id": subscription_id or res.payment_id,
                 "gateway_payment_id": res.payment_id,
                 "forma_pagamento": dados.forma_pagamento,
                 "checkout_url": res.checkout_url,
@@ -254,7 +267,7 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
         "checkout_url": res.checkout_url,
         "client_secret": res.client_secret,
         "payment_id": res.payment_id,
-        "subscription_id": res.subscription_id,
+        "subscription_id": subscription_id,
     }
 
 
