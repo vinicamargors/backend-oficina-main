@@ -47,6 +47,11 @@ class ConfirmarSessaoRequest(BaseModel):
     session_id: str = Field(..., min_length=5, max_length=200)
 
 
+class ConfirmarPagamentoRequest(BaseModel):
+    payment_id: str = Field(..., min_length=5, max_length=200)
+    confirmation_token: str = Field(..., min_length=5, max_length=200)
+
+
 class TrocarPlanoRequest(BaseModel):
     plano_slug: str = Field(..., min_length=1, max_length=50)
     ciclo: CicloAssinatura = "MENSAL"

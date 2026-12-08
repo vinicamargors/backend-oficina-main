@@ -247,16 +247,8 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
             )
         )
 
-    # Se havia assinatura anterior no mesmo gateway, cancela antes de iniciar novo checkout
-    if ass.get("gateway_subscription_id") and ass.get("gateway_provedor") == provider.nome:
-        try:
-            provider.cancelar_assinatura(ass["gateway_subscription_id"])
-        except HTTPException:
-            pass
-
     vencimento = (date.today() + timedelta(days=1)).isoformat()
     if provider.nome == "stripe" and dados.forma_pagamento == "PIX":
-        # Na Stripe Brasil, Pix fica disponível em mode="payment" (pagamento avulso por ciclo)
         res = provider.criar_cobranca_avulsa(
             customer_id=customer_id,
             empresa_id=empresa_id,
@@ -264,6 +256,19 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
             valor=valor,
             forma_pagamento=dados.forma_pagamento,
             vencimento=vencimento,
+            plano_slug=plano["slug"],
+            ciclo=dados.ciclo,
+        )
+    elif provider.nome == "stripe":
+        res = provider.criar_assinatura(
+            customer_id=customer_id,
+            empresa_id=empresa_id,
+            plano_nome=plano["nome"],
+            valor=valor,
+            ciclo=dados.ciclo,
+            forma_pagamento=dados.forma_pagamento,
+            primeiro_vencimento=vencimento,
+            plano_slug=plano["slug"],
         )
     else:
         res = provider.criar_assinatura(
@@ -278,22 +283,19 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
 
     subscription_id = getattr(res, "subscription_id", None) or None
 
-    supabase.table("assinaturas").update(
-        {
-            "plano": plano["slug"],
-            "plano_id": plano["id"],
-            "plano_proximo_id": None,
-            "ciclo": dados.ciclo,
-            "valor_mensal": valor,
-            "gateway_provedor": provider.nome,
-            "gateway_customer_id": res.customer_id,
-            "gateway_subscription_id": subscription_id,
-            "cancelamento_agendado": False,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-    ).eq("id", ass["id"]).execute()
+    # Não altera plano, ciclo ou status antes da confirmação real do pagamento
+    if ass.get("gateway_customer_id") != res.customer_id or ass.get("gateway_provedor") != provider.nome:
+        supabase.table("assinaturas").update(
+            {
+                "gateway_provedor": provider.nome,
+                "gateway_customer_id": res.customer_id,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ).eq("id", ass["id"]).execute()
 
     if res.payment_id:
+        # Remove eventuais pendentes concorrentes antes de registrar o novo
+        supabase.table("assinatura_pagamentos").delete().eq("assinatura_id", ass["id"]).eq("status", "PENDENTE").execute()
         supabase.table("assinatura_pagamentos").insert(
             {
                 "assinatura_id": ass["id"],
@@ -446,8 +448,12 @@ def _ativar_assinatura_paga(
     checkout_url: Optional[str] = None,
     pago_em: Optional[str] = None,
     provedor_nome: Optional[str] = None,
+    plano_slug: Optional[str] = None,
+    ciclo: Optional[str] = None,
+    provider: Any = None,
 ) -> dict[str, Any]:
     agora = datetime.now(timezone.utc).isoformat()
+    ciclo_efetivo = ciclo or ass.get("ciclo") or "MENSAL"
     chaves_pg = list({k for k in (payment_id, session_id) if k})
 
     if chaves_pg:
@@ -472,6 +478,7 @@ def _ativar_assinatura_paga(
                     "gateway_id": subscription_id or payment_id or session_id,
                     "forma_pagamento": forma_pagamento or "CARTAO",
                     "checkout_url": checkout_url,
+                    "ciclo": ciclo_efetivo,
                 }
             ).eq("id", alvo["id"]).execute()
         else:
@@ -486,7 +493,7 @@ def _ativar_assinatura_paga(
                     "gateway_payment_id": payment_id or session_id,
                     "forma_pagamento": forma_pagamento or "CARTAO",
                     "checkout_url": checkout_url,
-                    "ciclo": ass.get("ciclo") or "MENSAL",
+                    "ciclo": ciclo_efetivo,
                 }
             ).execute()
 
@@ -503,12 +510,20 @@ def _ativar_assinatura_paga(
     for pend in pendentes_restantes:
         supabase.table("assinatura_pagamentos").delete().eq("id", pend["id"]).execute()
 
+    # Cancela assinatura recorrente anterior no gateway somente após o novo pagamento confirmar
+    sub_antiga = ass.get("gateway_subscription_id")
+    if provider and sub_antiga and subscription_id and sub_antiga != subscription_id:
+        try:
+            provider.cancelar_assinatura(sub_antiga)
+        except HTTPException:
+            pass
+
     base_fim = date.today()
     if ass.get("fim") and ass.get("status") == "ATIVA":
         fim_atual = date.fromisoformat(str(ass["fim"])[:10])
         if fim_atual > base_fim:
             base_fim = fim_atual
-    dias_ciclo = 365 if ass.get("ciclo") == "ANUAL" else 30
+    dias_ciclo = 365 if ciclo_efetivo == "ANUAL" else 30
     novo_fim = (base_fim + timedelta(days=dias_ciclo)).isoformat()
 
     updates: dict[str, Any] = {
@@ -522,35 +537,44 @@ def _ativar_assinatura_paga(
     if subscription_id:
         updates["gateway_subscription_id"] = subscription_id
 
-    if ass.get("plano_proximo_id"):
+    if plano_slug:
+        plano_pago = _mapa_planos().get(plano_slug)
+        if plano_pago:
+            updates["plano"] = plano_pago["slug"]
+            updates["plano_id"] = plano_pago["id"]
+            updates["plano_proximo_id"] = None
+            updates["ciclo"] = ciclo_efetivo
+            updates["valor_mensal"] = _valor_do_ciclo(plano_pago, ciclo_efetivo)
+    elif ass.get("plano_proximo_id"):
         prox_rows = supabase.table("planos").select("*").eq("id", ass["plano_proximo_id"]).limit(1).execute().data or []
         if prox_rows:
             prox = prox_rows[0]
             updates["plano"] = prox["slug"]
             updates["plano_id"] = prox["id"]
             updates["plano_proximo_id"] = None
-            updates["valor_mensal"] = _valor_do_ciclo(prox, ass.get("ciclo") or "MENSAL")
+            updates["valor_mensal"] = _valor_do_ciclo(prox, ciclo_efetivo)
 
     supabase.table("assinaturas").update(updates).eq("id", ass["id"]).execute()
     return {"ok": True, "duplicado": False, "status": "ATIVA", "fim": novo_fim}
 
 
-def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any]:
-    _carregar_empresa(empresa_id)
-    ass = _carregar_assinatura_crua(empresa_id)
-    provider = obter_provedor_billing()
-    consultar = getattr(provider, "consultar_sessao_checkout", None)
-    if not callable(consultar):
-        raise HTTPException(status_code=400, detail="Provedor atual não suporta consulta de sessão de checkout.")
-
-    sessao = consultar(session_id)
+def _processar_retorno_gateway(
+    empresa_id: str,
+    ass: dict[str, Any],
+    provider: Any,
+    sessao: dict[str, Any],
+    ref_id: str,
+) -> dict[str, Any]:
     if sessao.get("empresa_id") and str(sessao["empresa_id"]) != str(empresa_id):
-        raise HTTPException(status_code=403, detail="Sessão de checkout não pertence a esta oficina.")
+        raise HTTPException(status_code=403, detail="Sessão de pagamento não pertence a esta oficina.")
 
     mapa = _mapa_planos()
-    plano_atual = mapa.get(str(ass.get("plano_id") or "")) or mapa.get(ass.get("plano") or "") or {}
-    plano_nome = plano_atual.get("nome") or str(ass.get("plano") or "").title()
-    ciclo = ass.get("ciclo") or "MENSAL"
+    plano_slug = sessao.get("plano_slug")
+    plano_alvo = (
+        mapa.get(str(plano_slug)) if plano_slug else None
+    ) or mapa.get(str(ass.get("plano_id") or "")) or mapa.get(ass.get("plano") or "") or {}
+    plano_nome = plano_alvo.get("nome") or str(plano_slug or ass.get("plano") or "").title()
+    ciclo = sessao.get("ciclo") or ass.get("ciclo") or "MENSAL"
     valor = sessao.get("valor") if sessao.get("valor") is not None else float(ass.get("valor_mensal") or 0)
 
     if sessao.get("payment_status") == "paid":
@@ -562,6 +586,9 @@ def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any
             valor=valor,
             forma_pagamento=sessao.get("forma_pagamento"),
             provedor_nome=provider.nome,
+            plano_slug=plano_alvo.get("slug") or plano_slug,
+            ciclo=ciclo,
+            provider=provider,
         )
         return {
             "status": "PAGO",
@@ -581,7 +608,7 @@ def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any
                 "forma_pagamento": "BOLETO",
                 "checkout_url": boleto.get("pdf_url") or boleto.get("hosted_url"),
             }
-        ).eq("gateway_payment_id", session_id).execute()
+        ).eq("gateway_payment_id", ref_id).execute()
         return {
             "status": "AGUARDANDO_BOLETO",
             "plano_nome": plano_nome,
@@ -599,7 +626,7 @@ def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any
                 "forma_pagamento": "PIX",
                 "checkout_url": pix.get("hosted_url"),
             }
-        ).eq("gateway_payment_id", session_id).execute()
+        ).eq("gateway_payment_id", ref_id).execute()
         return {
             "status": "AGUARDANDO_PIX",
             "plano_nome": plano_nome,
@@ -607,6 +634,17 @@ def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any
             "valor": valor,
             "forma_pagamento": "PIX",
             "pix": pix,
+            "detalhes": obter_assinatura_detalhada(empresa_id),
+        }
+
+    if sessao.get("redirect_url"):
+        return {
+            "status": "REQUER_ACAO_3DS",
+            "plano_nome": plano_nome,
+            "ciclo": ciclo,
+            "valor": valor,
+            "forma_pagamento": sessao.get("forma_pagamento") or "CARTAO",
+            "redirect_url": sessao.get("redirect_url"),
             "detalhes": obter_assinatura_detalhada(empresa_id),
         }
 
@@ -618,6 +656,30 @@ def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any
         "forma_pagamento": sessao.get("forma_pagamento") or "CARTAO",
         "detalhes": obter_assinatura_detalhada(empresa_id),
     }
+
+
+def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any]:
+    _carregar_empresa(empresa_id)
+    ass = _carregar_assinatura_crua(empresa_id)
+    provider = obter_provedor_billing()
+    consultar = getattr(provider, "consultar_sessao_checkout", None)
+    if not callable(consultar):
+        raise HTTPException(status_code=400, detail="Provedor atual não suporta consulta de sessão de checkout.")
+
+    sessao = consultar(session_id)
+    return _processar_retorno_gateway(empresa_id, ass, provider, sessao, session_id)
+
+
+def confirmar_pagamento_checkout(empresa_id: str, payment_id: str, confirmation_token: str) -> dict[str, Any]:
+    _carregar_empresa(empresa_id)
+    ass = _carregar_assinatura_crua(empresa_id)
+    provider = obter_provedor_billing()
+    confirmar = getattr(provider, "confirmar_payment_intent", None)
+    if not callable(confirmar):
+        raise HTTPException(status_code=400, detail="Provedor atual não suporta confirmação direta de pagamento.")
+
+    sessao = confirmar(payment_id, confirmation_token)
+    return _processar_retorno_gateway(empresa_id, ass, provider, sessao, payment_id)
 
 
 def processar_webhook_pagamento(
@@ -669,6 +731,9 @@ def processar_webhook_pagamento(
         ass["gateway_subscription_id"] = evento.subscription_id
 
     if evento.event_type in ("PAYMENT_CONFIRMED", "PAYMENT_RECEIVED"):
+        raw_obj = ((evento.raw.get("data") or {}).get("object") or {})
+        raw_meta = raw_obj.get("metadata") or {}
+        sub_meta = ((raw_obj.get("parent") or {}).get("subscription_details") or {}).get("metadata") or {}
         return _ativar_assinatura_paga(
             ass,
             payment_id=evento.payment_id,
@@ -678,6 +743,9 @@ def processar_webhook_pagamento(
             checkout_url=evento.checkout_url,
             pago_em=evento.pago_em,
             provedor_nome=provider.nome,
+            plano_slug=raw_meta.get("plano_slug") or sub_meta.get("plano_slug"),
+            ciclo=raw_meta.get("ciclo") or sub_meta.get("ciclo"),
+            provider=provider,
         )
 
     if evento.event_type == "PAYMENT_OVERDUE":

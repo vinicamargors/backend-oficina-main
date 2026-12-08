@@ -344,7 +344,7 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
     prov = StripeProvider(
         secret_key="sk_test_123",
         webhook_secret="whsec_segredo_teste",
-        return_url="http://localhost:5173/?tab=oficina&checkout=sucesso&session_id={CHECKOUT_SESSION_ID}",
+        return_url="http://localhost:5173/?tab=checkout&checkout=sucesso",
     )
     chamadas = []
 
@@ -352,8 +352,17 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
         chamadas.append((method, path, data, params))
         if path == "/customers/search":
             return {"data": [{"id": "cus_stripe_1"}]}
-        if path == "/checkout/sessions":
-            return {"id": "cs_test_999", "client_secret": "cs_test_999_secret_abc"}
+        if path == "/prices":
+            return {"id": "price_123"}
+        if path == "/subscriptions":
+            return {
+                "id": "sub_stripe_1",
+                "latest_invoice": {
+                    "id": "in_1",
+                    "hosted_invoice_url": "https://invoice.stripe.com/i/1",
+                    "confirmation_secret": {"type": "payment_intent", "client_secret": "pi_sub_1_secret_abc"},
+                },
+            }
         return {}
 
     monkeypatch.setattr(prov, "_request", fake_request)
@@ -370,20 +379,16 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
         ciclo="MENSAL",
         forma_pagamento="CARTAO",
         primeiro_vencimento="2026-12-10",
+        plano_slug="pro",
     )
-    assert res.client_secret == "cs_test_999_secret_abc"
-    enviado = chamadas[-1][2]
-    assert enviado["ui_mode"] == "form"
-    assert enviado["mode"] == "subscription"
-    assert enviado["billing_address_collection"] == "auto"
-    assert enviado["phone_number_collection[enabled]"] == "false"
-    assert enviado["automatic_tax[enabled]"] == "false"
-    assert enviado["payment_method_collection"] == "always"
-    assert enviado["submit_type"] == "auto"
-    assert enviado["integration_identifier"] == "custom_embedded_web_0001"
-    assert enviado["return_url"].endswith("session_id={CHECKOUT_SESSION_ID}")
-    assert "success_url" not in enviado and "cancel_url" not in enviado and "locale" not in enviado
-    assert enviado["line_items[0][price_data][unit_amount]"] == "12999"
+    assert res.client_secret == "pi_sub_1_secret_abc"
+    assert res.payment_id == "pi_sub_1"
+    assert res.subscription_id == "sub_stripe_1"
+    sub_enviado = chamadas[2][2]
+    assert sub_enviado["payment_behavior"] == "default_incomplete"
+    assert sub_enviado["metadata[plano_slug]"] == "pro"
+    assert chamadas[3][1] == "/payment_intents/pi_sub_1"
+    assert chamadas[3][2]["metadata[subscription_id]"] == "sub_stripe_1"
 
     corpo = b'{"type":"invoice.paid","data":{"object":{"id":"in_1","subscription":"sub_1","amount_paid":12999,"parent":{"subscription_details":{"metadata":{"empresa_id":"emp_1"}}}}}}'
     ts = "1700000000"
@@ -396,13 +401,13 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
 
     ev = prov.interpretar_evento(
         {
-            "type": "invoice.paid",
+            "type": "payment_intent.succeeded",
             "data": {
                 "object": {
-                    "id": "in_1",
-                    "subscription": "sub_1",
-                    "amount_paid": 12999,
-                    "parent": {"subscription_details": {"metadata": {"empresa_id": "emp_1"}}},
+                    "id": "pi_sub_1",
+                    "amount_received": 12999,
+                    "payment_method_types": ["pix"],
+                    "metadata": {"empresa_id": "emp_1", "subscription_id": "sub_1"},
                 }
             },
         }
@@ -411,31 +416,17 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
     assert ev.valor == 129.99
     assert ev.subscription_id == "sub_1"
     assert ev.empresa_id == "emp_1"
-
-    ev_pix = prov.interpretar_evento(
-        {
-            "type": "checkout.session.async_payment_succeeded",
-            "data": {
-                "object": {
-                    "id": "cs_pix_1",
-                    "client_reference_id": "emp_1",
-                    "amount_total": 12999,
-                    "payment_method_types": ["pix"],
-                }
-            },
-        }
-    )
-    assert ev_pix.event_type == "PAYMENT_CONFIRMED"
-    assert ev_pix.forma_pagamento == "PIX"
+    assert ev.forma_pagamento == "PIX"
 
 
 def test_stripe_checkout_pix_usa_cobranca_avulsa(monkeypatch):
     emp_id = str(uuid4())
-    plano = {"id": "pp", "slug": "pro", "nome": "PRO", "valor_mensal": 129.99, "valor_anual": 1299.90, "ativo": True, "visivel_publico": True}
+    plano_basico = {"id": "pb", "slug": "basico", "nome": "Básico", "valor_mensal": 49.99, "valor_anual": 499.90, "ativo": True, "visivel_publico": True}
+    plano_pro = {"id": "pp", "slug": "pro", "nome": "PRO", "valor_mensal": 129.99, "valor_anual": 1299.90, "ativo": True, "visivel_publico": True}
     fake = _FakeSupa(
         {
             "empresas": [{"id": emp_id, "nome_fantasia": "Oficina Teste", "cnpj": "12345678000190"}],
-            "planos": [plano],
+            "planos": [plano_basico, plano_pro],
             "assinaturas": [
                 {
                     "id": "a1",
@@ -444,20 +435,21 @@ def test_stripe_checkout_pix_usa_cobranca_avulsa(monkeypatch):
                     "plano_id": "pb",
                     "status": "TESTE",
                     "ciclo": "MENSAL",
+                    "valor_mensal": 49.99,
                 }
             ],
             "assinatura_pagamentos": [],
         }
     )
-    prov = StripeProvider(secret_key="sk_test_123", webhook_secret="whsec_123", return_url="http://localhost:5173/?tab=oficina")
+    prov = StripeProvider(secret_key="sk_test_123", webhook_secret="whsec_123", return_url="http://localhost:5173/?tab=checkout")
     chamadas = []
 
     def fake_req(method, path, *, data=None, params=None):
         chamadas.append((method, path, data))
         if path == "/customers/search":
             return {"data": [{"id": "cus_pix_1"}]}
-        if path == "/checkout/sessions":
-            return {"id": "cs_pix_1", "client_secret": "cs_pix_secret"}
+        if path == "/payment_intents":
+            return {"id": "pi_avista_1", "client_secret": "pi_avista_1_secret"}
         return {}
 
     monkeypatch.setattr(prov, "_request", fake_req)
@@ -469,9 +461,14 @@ def test_stripe_checkout_pix_usa_cobranca_avulsa(monkeypatch):
         emp_id,
         schemas.CheckoutAssinaturaRequest(plano_slug="pro", ciclo="MENSAL", forma_pagamento="PIX"),
     )
-    assert res["client_secret"] == "cs_pix_secret"
+    assert res["client_secret"] == "pi_avista_1_secret"
+    assert res["payment_id"] == "pi_avista_1"
     assert res["subscription_id"] is None
-    assert chamadas[-1][2]["mode"] == "payment"
+    assert chamadas[-1][1] == "/payment_intents"
+    assert chamadas[-1][2]["automatic_payment_methods[enabled]"] == "true"
+    assert chamadas[-1][2]["metadata[plano_slug]"] == "pro"
+    # Abrir checkout NÃO troca o plano antes de pagar
+    assert fake.store["assinaturas"][0]["plano"] == "basico"
 
 
 def test_plano_teste_2_reais_so_libera_com_flag(monkeypatch):
@@ -506,49 +503,65 @@ def test_plano_teste_2_reais_so_libera_com_flag(monkeypatch):
 
 def test_idempotencia_checkout_revoga_pendentes_e_confirma_sessao(monkeypatch):
     emp_id = str(uuid4())
+    p_basico = {"id": "pb", "slug": "basico", "nome": "Básico", "valor_mensal": 49.99, "valor_anual": 499.90, "ativo": True, "visivel_publico": True}
     p_pro = {"id": "pp", "slug": "pro", "nome": "PRO", "valor_mensal": 129.99, "valor_anual": 1299.90, "ativo": True, "visivel_publico": True}
     fake = _FakeSupa(
         {
             "empresas": [{"id": emp_id, "nome_fantasia": "Oficina Idemp", "cnpj": "12345678000190"}],
-            "planos": [p_pro],
+            "planos": [p_basico, p_pro],
             "assinaturas": [
                 {
                     "id": "a1",
                     "empresa_id": emp_id,
-                    "plano": "pro",
-                    "plano_id": "pp",
+                    "plano": "basico",
+                    "plano_id": "pb",
                     "status": "TESTE",
                     "ciclo": "MENSAL",
-                    "valor_mensal": 129.99,
+                    "valor_mensal": 49.99,
                 }
             ],
             "assinatura_pagamentos": [
-                {"id": "pg_antigo", "assinatura_id": "a1", "status": "PENDENTE", "gateway_payment_id": "cs_antigo_1", "valor": 129.99}
+                {"id": "pg_antigo", "assinatura_id": "a1", "status": "PENDENTE", "gateway_payment_id": "pi_antigo_1", "valor": 129.99}
             ],
             "usuarios": [],
         }
     )
     prov = StripeProvider(secret_key="sk_test_123", webhook_secret="whsec_123", return_url="http://localhost:5173/?tab=checkout")
-    expiradas = []
+    canceladas = []
 
     def fake_req(method, path, *, data=None, params=None):
         if path == "/customers/search":
             return {"data": [{"id": "cus_1"}]}
-        if path.endswith("/expire"):
-            expiradas.append(path)
-            return {"id": "cs_antigo_1", "status": "expired"}
-        if path == "/checkout/sessions" and method == "POST":
-            return {"id": "cs_novo_2", "client_secret": "cs_novo_2_secret"}
-        if path == "/checkout/sessions/cs_novo_2":
+        if path == "/payment_intents/pi_antigo_1" and method == "GET":
+            return {"id": "pi_antigo_1", "status": "requires_payment_method", "metadata": {}}
+        if path.endswith("/cancel"):
+            canceladas.append(path)
+            return {"id": "pi_antigo_1", "status": "canceled"}
+        if path == "/prices":
+            return {"id": "price_pro_1"}
+        if path == "/subscriptions":
             return {
-                "id": "cs_novo_2",
-                "client_reference_id": emp_id,
-                "status": "complete",
-                "payment_status": "paid",
-                "amount_total": 12999,
-                "payment_method_types": ["card"],
-                "payment_intent": {"id": "pi_pago_2", "payment_method_types": ["card"]},
-                "subscription": {"id": "sub_pago_2", "metadata": {"empresa_id": emp_id}},
+                "id": "sub_novo_2",
+                "latest_invoice": {
+                    "id": "in_2",
+                    "confirmation_secret": {"type": "payment_intent", "client_secret": "pi_novo_2_secret_xyz"},
+                },
+            }
+        if path == "/payment_intents/pi_novo_2/confirm":
+            return {
+                "id": "pi_novo_2",
+                "status": "requires_action",
+                "amount": 12999,
+                "metadata": {"empresa_id": emp_id, "plano_slug": "pro", "ciclo": "MENSAL", "subscription_id": "sub_novo_2"},
+                "next_action": {"type": "boleto_display_details", "boleto_display_details": {"number": "23793...", "pdf": "https://pdf.test/b.pdf"}},
+            }
+        if path == "/payment_intents/pi_novo_2" and method == "GET":
+            return {
+                "id": "pi_novo_2",
+                "status": "succeeded",
+                "amount": 12999,
+                "metadata": {"empresa_id": emp_id, "plano_slug": "pro", "ciclo": "MENSAL", "subscription_id": "sub_novo_2"},
+                "latest_charge": {"payment_method_details": {"type": "card"}},
             }
         return {}
 
@@ -557,19 +570,27 @@ def test_idempotencia_checkout_revoga_pendentes_e_confirma_sessao(monkeypatch):
     monkeypatch.setattr(core_ass, "supabase", fake)
     monkeypatch.setattr(service, "obter_provedor_billing", lambda *_a: prov)
 
-    # Novo checkout expira e remove pendente antigo
+    # Novo checkout expira/cancela pendente antigo e NÃO altera plano antes do pagamento
     res_chk = service.iniciar_checkout(emp_id, schemas.CheckoutAssinaturaRequest(plano_slug="pro", ciclo="MENSAL", forma_pagamento="CARTAO"))
-    assert res_chk["payment_id"] == "cs_novo_2"
-    assert expiradas == ["/checkout/sessions/cs_antigo_1/expire"]
+    assert res_chk["payment_id"] == "pi_novo_2"
+    assert canceladas == ["/payment_intents/pi_antigo_1/cancel"]
     assert len(fake.store["assinatura_pagamentos"]) == 1
+    assert fake.store["assinaturas"][0]["plano"] == "basico"
 
-    # Confirmação de sessão ativa assinatura e é idempotente se chamada de novo
-    c1 = service.confirmar_sessao_checkout(emp_id, "cs_novo_2")
+    # Gerar Boleto mantém o plano anterior (não ativa PRO ainda!)
+    r_bol = service.confirmar_pagamento_checkout(emp_id, "pi_novo_2", "ctok_123")
+    assert r_bol["status"] == "AGUARDANDO_BOLETO"
+    assert fake.store["assinaturas"][0]["plano"] == "basico"
+    assert fake.store["assinaturas"][0]["status"] == "TESTE"
+
+    # Quando pagamento confirma (PAGO), ativa o plano PRO e é idempotente
+    c1 = service.confirmar_sessao_checkout(emp_id, "pi_novo_2")
     assert c1["status"] == "PAGO"
     assert c1["ja_confirmado"] is False
     assert fake.store["assinaturas"][0]["status"] == "ATIVA"
+    assert fake.store["assinaturas"][0]["plano"] == "pro"
 
-    c2 = service.confirmar_sessao_checkout(emp_id, "cs_novo_2")
+    c2 = service.confirmar_sessao_checkout(emp_id, "pi_novo_2")
     assert c2["status"] == "PAGO"
     assert c2["ja_confirmado"] is True
 

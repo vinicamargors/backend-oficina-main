@@ -46,7 +46,7 @@ class StripeProvider(BillingProvider):
             return_url
             or os.getenv("STRIPE_RETURN_URL")
             or os.getenv("STRIPE_SUCCESS_URL")
-            or f"{frontend_base}/?tab=checkout&checkout=sucesso&session_id={{CHECKOUT_SESSION_ID}}"
+            or f"{frontend_base}/?tab=checkout&checkout=sucesso"
         ).strip()
         self.base_url = "https://api.stripe.com/v1"
 
@@ -134,42 +134,58 @@ class StripeProvider(BillingProvider):
         ciclo: CicloAssinatura,
         forma_pagamento: FormaCheckout,
         primeiro_vencimento: str,
+        plano_slug: Optional[str] = None,
     ) -> ResultadoAssinatura:
         interval = "year" if ciclo == "ANUAL" else "month"
         centavos = int(round(float(valor) * 100))
 
-        session = self._request(
+        preco = self._request(
             "POST",
-            "/checkout/sessions",
+            "/prices",
             data={
-                "ui_mode": "form",
-                "mode": "subscription",
-                "billing_address_collection": "auto",
-                "phone_number_collection[enabled]": "false",
-                "automatic_tax[enabled]": "false",
-                "payment_method_collection": "always",
-                "submit_type": "auto",
-                "integration_identifier": "custom_embedded_web_0001",
-                "customer": customer_id,
-                "client_reference_id": empresa_id,
-                "line_items[0][price_data][currency]": "brl",
-                "line_items[0][price_data][product_data][name]": f"Mecanify — Plano {plano_nome}",
-                "line_items[0][price_data][unit_amount]": str(centavos),
-                "line_items[0][price_data][recurring][interval]": interval,
-                "line_items[0][quantity]": "1",
-                "subscription_data[description]": f"Mecanify — Plano {plano_nome} ({'Anual' if ciclo == 'ANUAL' else 'Mensal'})",
-                "subscription_data[metadata][empresa_id]": empresa_id,
-                "subscription_data[metadata][plano_nome]": plano_nome,
-                "subscription_data[metadata][ciclo]": ciclo,
-                "return_url": self.return_url,
+                "currency": "brl",
+                "unit_amount": str(centavos),
+                "recurring[interval]": interval,
+                "product_data[name]": f"Mecanify — Plano {plano_nome}",
             },
         )
+        sub_data: dict[str, Any] = {
+            "customer": customer_id,
+            "items[0][price]": preco["id"],
+            "payment_behavior": "default_incomplete",
+            "payment_settings[save_default_payment_method]": "on_subscription",
+            "description": f"Mecanify — Plano {plano_nome} ({'Anual' if ciclo == 'ANUAL' else 'Mensal'})",
+            "metadata[empresa_id]": empresa_id,
+            "metadata[plano_nome]": plano_nome,
+            "metadata[ciclo]": ciclo,
+            "expand[]": "latest_invoice.confirmation_secret",
+        }
+        if plano_slug:
+            sub_data["metadata[plano_slug]"] = plano_slug
+
+        sub = self._request("POST", "/subscriptions", data=sub_data)
+        inv = sub.get("latest_invoice") or {}
+        conf = inv.get("confirmation_secret") or {}
+        client_secret = conf.get("client_secret") or ""
+        pi_id = client_secret.split("_secret_")[0] if "_secret_" in client_secret else ""
+
+        if pi_id:
+            pi_meta: dict[str, Any] = {
+                "metadata[empresa_id]": empresa_id,
+                "metadata[plano_nome]": plano_nome,
+                "metadata[ciclo]": ciclo,
+                "metadata[subscription_id]": sub.get("id") or "",
+            }
+            if plano_slug:
+                pi_meta["metadata[plano_slug]"] = plano_slug
+            self._request("POST", f"/payment_intents/{pi_id}", data=pi_meta)
+
         return ResultadoAssinatura(
             customer_id=customer_id,
-            subscription_id=session.get("subscription") or "",
-            checkout_url=session.get("url"),
-            client_secret=session.get("client_secret"),
-            payment_id=session.get("id"),
+            subscription_id=sub.get("id") or "",
+            checkout_url=inv.get("hosted_invoice_url"),
+            client_secret=client_secret or None,
+            payment_id=pi_id or sub.get("id"),
             status="PENDENTE",
         )
 
@@ -229,58 +245,133 @@ class StripeProvider(BillingProvider):
         valor: float,
         forma_pagamento: FormaCheckout,
         vencimento: str,
+        plano_slug: Optional[str] = None,
+        ciclo: Optional[CicloAssinatura] = None,
     ) -> ResultadoCobranca:
         centavos = int(round(float(valor) * 100))
-        rodape = os.getenv(
-            "STRIPE_INVOICE_FOOTER",
-            "Mecanify Gestão Automotiva — Liberação automática após confirmação do pagamento.",
-        ).strip()[:500]
-        session = self._request(
-            "POST",
-            "/checkout/sessions",
-            data={
-                "ui_mode": "form",
-                "mode": "payment",
-                "billing_address_collection": "auto",
-                "phone_number_collection[enabled]": "false",
-                "automatic_tax[enabled]": "false",
-                "submit_type": "auto",
-                "integration_identifier": "custom_embedded_web_0001",
-                "customer": customer_id,
-                "client_reference_id": empresa_id,
-                "line_items[0][price_data][currency]": "brl",
-                "line_items[0][price_data][product_data][name]": descricao[:120],
-                "line_items[0][price_data][unit_amount]": str(centavos),
-                "line_items[0][quantity]": "1",
-                "payment_intent_data[description]": descricao[:200],
-                "invoice_creation[enabled]": "true",
-                "invoice_creation[invoice_data][description]": descricao[:200],
-                "invoice_creation[invoice_data][footer]": rodape,
-                "metadata[empresa_id]": empresa_id,
-                "return_url": self.return_url,
-            },
-        )
+        data: dict[str, Any] = {
+            "amount": str(centavos),
+            "currency": "brl",
+            "customer": customer_id,
+            "automatic_payment_methods[enabled]": "true",
+            "description": descricao[:200],
+            "metadata[empresa_id]": empresa_id,
+        }
+        if plano_slug:
+            data["metadata[plano_slug]"] = plano_slug
+        if ciclo:
+            data["metadata[ciclo]"] = ciclo
+
+        pi = self._request("POST", "/payment_intents", data=data)
         return ResultadoCobranca(
             customer_id=customer_id,
-            payment_id=session["id"],
-            checkout_url=session.get("url"),
-            client_secret=session.get("client_secret"),
-            status="PENDING",
+            payment_id=pi["id"],
+            checkout_url=None,
+            client_secret=pi.get("client_secret"),
+            status="PENDENTE",
         )
 
-    def expirar_sessao_checkout(self, session_id: str) -> None:
-        if not session_id or not str(session_id).startswith("cs_"):
+    def expirar_sessao_checkout(self, payment_ou_session_id: str) -> None:
+        if not payment_ou_session_id:
             return
+        ref = str(payment_ou_session_id)
         try:
-            self._request("POST", f"/checkout/sessions/{session_id}/expire")
+            if ref.startswith("cs_"):
+                self._request("POST", f"/checkout/sessions/{ref}/expire")
+            elif ref.startswith("pi_"):
+                pi = self._request("GET", f"/payment_intents/{ref}")
+                sub_id = (pi.get("metadata") or {}).get("subscription_id")
+                if pi.get("status") not in ("succeeded", "canceled"):
+                    self._request("POST", f"/payment_intents/{ref}/cancel")
+                if sub_id and str(sub_id).startswith("sub_"):
+                    sub = self._request("GET", f"/subscriptions/{sub_id}")
+                    if sub.get("status") in ("incomplete", "incomplete_expired"):
+                        self._request("DELETE", f"/subscriptions/{sub_id}")
         except HTTPException:
-            # Sessão já concluída ou expirada anteriormente — nada a fazer
+            # Já concluída ou expirada anteriormente — nada a fazer
             pass
 
-    def consultar_sessao_checkout(self, session_id: str) -> dict[str, Any]:
+    def _formatar_payment_intent(self, pi: dict[str, Any]) -> dict[str, Any]:
+        next_action = pi.get("next_action") or {}
+        boleto_raw = next_action.get("boleto_display_details") or None
+        pix_raw = next_action.get("pix_display_qr_code") or None
+        redirect_raw = next_action.get("redirect_to_url") or None
+
+        boleto = None
+        if isinstance(boleto_raw, dict):
+            boleto = {
+                "linha_digitavel": boleto_raw.get("number"),
+                "pdf_url": boleto_raw.get("pdf"),
+                "hosted_url": boleto_raw.get("hosted_voucher_url"),
+                "expira_em": boleto_raw.get("expires_at"),
+            }
+
+        pix = None
+        if isinstance(pix_raw, dict):
+            pix = {
+                "copia_cola": pix_raw.get("data"),
+                "qr_code_url": pix_raw.get("image_url_png") or pix_raw.get("image_url_svg"),
+                "hosted_url": pix_raw.get("hosted_instructions_url"),
+                "expira_em": pix_raw.get("expires_at"),
+            }
+
+        forma = "CARTAO"
+        if boleto:
+            forma = "BOLETO"
+        elif pix:
+            forma = "PIX"
+        else:
+            charge_pm = ((pi.get("latest_charge") or {}).get("payment_method_details") or {}) if isinstance(pi.get("latest_charge"), dict) else {}
+            tipo_pm = str(charge_pm.get("type") or "").lower()
+            if tipo_pm == "pix":
+                forma = "PIX"
+            elif tipo_pm == "boleto":
+                forma = "BOLETO"
+
+        meta = pi.get("metadata") or {}
+        amt = pi.get("amount")
+        status_pi = pi.get("status")
+
+        return {
+            "session_id": pi.get("id"),
+            "empresa_id": meta.get("empresa_id"),
+            "plano_slug": meta.get("plano_slug"),
+            "ciclo": meta.get("ciclo"),
+            "status": status_pi,
+            "payment_status": "paid" if status_pi == "succeeded" else "unpaid",
+            "subscription_id": meta.get("subscription_id"),
+            "payment_id": pi.get("id"),
+            "valor": float(amt) / 100.0 if amt is not None else None,
+            "forma_pagamento": forma,
+            "boleto": boleto,
+            "pix": pix,
+            "redirect_url": redirect_raw.get("url") if isinstance(redirect_raw, dict) else None,
+        }
+
+    def confirmar_payment_intent(self, payment_intent_id: str, confirmation_token: str) -> dict[str, Any]:
+        pi = self._request(
+            "POST",
+            f"/payment_intents/{payment_intent_id}/confirm",
+            data={
+                "confirmation_token": confirmation_token,
+                "return_url": self.return_url,
+                "expand[]": "latest_charge",
+            },
+        )
+        return self._formatar_payment_intent(pi)
+
+    def consultar_sessao_checkout(self, session_ou_pi_id: str) -> dict[str, Any]:
+        if str(session_ou_pi_id).startswith("pi_"):
+            pi = self._request(
+                "GET",
+                f"/payment_intents/{session_ou_pi_id}",
+                params={"expand[]": "latest_charge"},
+            )
+            return self._formatar_payment_intent(pi)
+
         sess = self._request(
             "GET",
-            f"/checkout/sessions/{session_id}",
+            f"/checkout/sessions/{session_ou_pi_id}",
             params={"expand[]": ["payment_intent", "subscription"]},
         )
         pi = sess.get("payment_intent")
@@ -328,16 +419,19 @@ class StripeProvider(BillingProvider):
         amount_total = sess.get("amount_total")
 
         return {
-            "session_id": sess.get("id") or session_id,
+            "session_id": sess.get("id") or session_ou_pi_id,
             "empresa_id": empresa_id,
+            "plano_slug": meta.get("plano_slug") or sub_meta.get("plano_slug"),
+            "ciclo": meta.get("ciclo") or sub_meta.get("ciclo"),
             "status": sess.get("status"),
             "payment_status": sess.get("payment_status"),
             "subscription_id": sub_id,
-            "payment_id": pi_obj.get("id") or sess.get("id") or session_id,
+            "payment_id": pi_obj.get("id") or sess.get("id") or session_ou_pi_id,
             "valor": float(amount_total) / 100.0 if amount_total is not None else None,
             "forma_pagamento": forma,
             "boleto": boleto,
             "pix": pix,
+            "redirect_url": None,
         }
 
     def validar_webhook(self, headers: Mapping[str, str], raw_body: bytes = b"") -> None:
@@ -375,7 +469,7 @@ class StripeProvider(BillingProvider):
         obj = ((payload.get("data") or {}).get("object") or {})
         meta = obj.get("metadata") or {}
 
-        subscription_id = obj.get("subscription")
+        subscription_id = obj.get("subscription") or meta.get("subscription_id")
         if not subscription_id and tipo.startswith("customer.subscription."):
             subscription_id = obj.get("id")
 
@@ -385,7 +479,15 @@ class StripeProvider(BillingProvider):
             or (((obj.get("parent") or {}).get("subscription_details") or {}).get("metadata") or {}).get("empresa_id")
         )
 
-        if tipo in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+        if tipo == "payment_intent.succeeded":
+            event_type = "PAYMENT_CONFIRMED"
+            valor_cents = obj.get("amount_received") or obj.get("amount")
+            payment_id = obj.get("id")
+        elif tipo == "payment_intent.payment_failed":
+            event_type = "PAYMENT_OVERDUE"
+            valor_cents = obj.get("amount")
+            payment_id = obj.get("id")
+        elif tipo in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             status_pag = obj.get("payment_status")
             event_type = (
                 "PAYMENT_CONFIRMED"
