@@ -23,7 +23,7 @@ def _achar_auth_por_email(email: str):
 def listar_usuarios(empresa_id: str):
     return supabase.table("usuarios").select("*").eq("empresa_id", empresa_id).order("nome").execute().data
 
-COLUNAS_EQUIPE = "id, nome, email, telefone, cargo, ativo, empresa_id, estrelas_media, total_avaliacoes"
+COLUNAS_EQUIPE = "id, nome, email, telefone, cargo, ativo, bate_ponto, empresa_id, estrelas_media, total_avaliacoes"
 
 def listar_equipe(empresa_id: str):
     return supabase.table("usuarios").select(COLUNAS_EQUIPE).eq("empresa_id", empresa_id).order("nome").execute().data
@@ -55,7 +55,8 @@ def criar_usuario(dados: UsuarioCreate, empresa_id: str):
         "vale_refeicao": dados.vale_refeicao if dados.vale_refeicao is not None else 0.0,
         "paga_hora_extra": dados.paga_hora_extra if dados.paga_hora_extra is not None else False,
         "valor_hora_extra": dados.valor_hora_extra if dados.valor_hora_extra is not None else 0.0,
-        "estrelas_media": dados.estrelas_media if dados.estrelas_media is not None else 5.0,
+        "bate_ponto": dados.bate_ponto if dados.bate_ponto is not None else (dados.cargo not in ("DONO", "master")),
+        "estrelas_media": dados.estrelas_media,
         "total_avaliacoes": dados.total_avaliacoes if dados.total_avaliacoes is not None else 0,
     }
     response = supabase.table("usuarios").insert(db_data).execute()

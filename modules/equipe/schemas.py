@@ -52,21 +52,52 @@ class PontoEletronicoResponse(BaseModel):
     created_at: Optional[datetime] = None
 
 
-# Avaliação Pública OS (NPS & 5 Estrelas)
+# Avaliação Pública OS (NPS & 5 Estrelas em 3 categorias)
 class AvaliacaoPublicaCreate(BaseModel):
-    """O cliente manda só o token e a opinião; empresa, mecânico, cliente e placa vêm da OS."""
+    """O cliente manda só o token e as notas; empresa, mecânico, cliente e placa vêm da OS."""
     token: str
-    nota: int = Field(..., ge=1, le=5)
+    nota_servico: Optional[int] = Field(None, ge=1, le=5)
+    nota_atendimento: Optional[int] = Field(None, ge=1, le=5)
+    nota_prazo: Optional[int] = Field(None, ge=1, le=5)
+    nota: Optional[float] = Field(None, ge=1, le=5)
     comentario: Optional[str] = Field(None, max_length=1000)
 
+    @model_validator(mode="after")
+    def _validar_categorias_e_detalhes(self):
+        cats = [self.nota_servico, self.nota_atendimento, self.nota_prazo]
+        preenchidas = [c for c in cats if c is not None]
+        if preenchidas and len(preenchidas) < 3:
+            raise ValueError("Avalie as 3 categorias: Serviço, Atendimento e Prazo de entrega.")
+        if not preenchidas and self.nota is None:
+            raise ValueError("Informe a avaliação do serviço.")
+        if preenchidas and any(c <= 2 for c in preenchidas) and not (self.comentario or "").strip():
+            raise ValueError("Quando alguma nota for 1 ou 2, conte brevemente o que aconteceu para podermos melhorar.")
+        return self
+
 class AvaliacaoPublicaInfo(BaseModel):
+    cliente_nome: str = ""
     veiculo_modelo: str
     veiculo_placa: str
+    mecanico_nome: Optional[str] = None
     ja_avaliada: bool
+    expirada: bool = False
+    expira_em: Optional[datetime] = None
 
 class LinkAvaliacaoResponse(BaseModel):
     token: str
     caminho: str  # relativo à origem do app: "/?modo=avaliar&token=..."
+    expira_em: Optional[datetime] = None
+
+class EnviarAvaliacaoRequest(BaseModel):
+    canal: Literal["WHATSAPP", "EMAIL"]
+    email_destino: Optional[str] = Field(None, max_length=255)
+
+class EnviarAvaliacaoResponse(BaseModel):
+    sucesso: bool
+    canal: str
+    caminho: str
+    expira_em: datetime
+    mensagem: str
 
 class AvaliacaoOSResponse(BaseModel):
     id: UUID
@@ -77,7 +108,10 @@ class AvaliacaoOSResponse(BaseModel):
     cliente_nome: str
     veiculo_modelo: str
     veiculo_placa: str
-    nota: int
+    nota: float
+    nota_servico: Optional[int] = None
+    nota_atendimento: Optional[int] = None
+    nota_prazo: Optional[int] = None
     comentario: Optional[str] = None
     data: Optional[date] = None
     created_at: Optional[datetime] = None

@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import logging
 import os
 
@@ -23,9 +25,35 @@ from modules.transacoes_financeiras import router as transacoes_financeiras_rout
 from modules.equipe import router as equipe_router
 from modules.bot import router as bot_router
 from modules.assinaturas import router as assinaturas_router
+from modules.equipe import service as equipe_service
 
 
-app = FastAPI(title="Oficina API", description="Monólito Modular focado em eficiência")
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    parar = asyncio.Event()
+
+    async def _loop_avaliacoes():
+        while not parar.is_set():
+            try:
+                await asyncio.to_thread(equipe_service.processar_avaliacoes_automaticas)
+            except Exception as exc:
+                logging.getLogger("mecanify.equipe").warning("Falha no ciclo automático de avaliações: %r", exc)
+            try:
+                await asyncio.wait_for(parar.wait(), timeout=1800.0)
+            except asyncio.TimeoutError:
+                pass
+
+    tarefa = asyncio.create_task(_loop_avaliacoes())
+    try:
+        yield
+    finally:
+        parar.set()
+        tarefa.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await tarefa
+
+
+app = FastAPI(title="Oficina API", description="Monólito Modular focado em eficiência", lifespan=_lifespan)
 
 # Tradutor de erros do Supabase
 app.add_exception_handler(APIError, supabase_exception_handler)

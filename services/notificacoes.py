@@ -90,3 +90,76 @@ def enviar_alerta_cancelamento(
         return False
 
     return False
+
+
+
+def enviar_email_avaliacao(
+    *,
+    destino: str,
+    nome_cliente: str,
+    nome_oficina: str,
+    veiculo: str,
+    link: str,
+) -> tuple[bool, str]:
+    """Envia convite de avaliação ao cliente via Brevo (ou SMTP / mock)."""
+    remetente_email = os.getenv("BREVO_SENDER_EMAIL", "").strip() or "nao-responder@mecanify.com.br"
+    remetente_nome = os.getenv("BREVO_SENDER_NAME", "").strip() or nome_oficina or "Mecanify"
+    assunto = f"{nome_oficina}: conte como foi o atendimento do seu {veiculo or 'veículo'}"
+    corpo_texto = "\n".join(
+        [
+            f"Olá, {nome_cliente}!",
+            "",
+            f"Obrigado por escolher a {nome_oficina}.",
+            f"Queremos saber como foi a experiência com o serviço do seu {veiculo or 'veículo'}.",
+            "Leva menos de 1 minuto para avaliar:",
+            link,
+            "",
+            "Este link fica disponível por 7 dias.",
+        ]
+    )
+
+    brevo_key = os.getenv("BREVO_API_KEY", "").strip()
+    if brevo_key:
+        try:
+            with httpx.Client(timeout=12.0) as cli:
+                resp = cli.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={"api-key": brevo_key, "Content-Type": "application/json"},
+                    json={
+                        "sender": {"name": remetente_nome, "email": remetente_email},
+                        "to": [{"email": destino, "name": nome_cliente}],
+                        "subject": assunto,
+                        "textContent": corpo_texto,
+                    },
+                )
+            if resp.status_code < 400:
+                return True, "brevo"
+            _log.error("Brevo falhou ao enviar e-mail de avaliação (%s): %s", resp.status_code, resp.text[:200])
+            return False, "erro_brevo"
+        except Exception as exc:
+            _log.error("Erro HTTP ao enviar via Brevo: %r", exc)
+            return False, "erro_brevo"
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    if smtp_host:
+        try:
+            porta = int(os.getenv("SMTP_PORT", "587"))
+            usuario = os.getenv("SMTP_USER", "").strip()
+            senha = os.getenv("SMTP_PASS", "").strip()
+            msg = EmailMessage()
+            msg["Subject"] = assunto
+            msg["From"] = f"{remetente_nome} <{remetente_email}>"
+            msg["To"] = destino
+            msg.set_content(corpo_texto)
+            with smtplib.SMTP(smtp_host, porta, timeout=10) as srv:
+                srv.starttls()
+                if usuario and senha:
+                    srv.login(usuario, senha)
+                srv.send_message(msg)
+            return True, "smtp"
+        except Exception as exc:
+            _log.error("Erro SMTP ao enviar avaliação: %r", exc)
+            return False, "erro_smtp"
+
+    _log.info("[EMAIL MOCK - Brevo] para=%s | link=%s", destino, link)
+    return True, "mock"

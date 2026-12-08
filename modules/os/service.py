@@ -147,6 +147,8 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate):
 
     if campos.get("status") in ["FINALIZADO", "PAGO"] and not os_atual.get("data_fechamento"):
         campos["data_fechamento"] = agora_br().isoformat()
+    if campos.get("status") == "PAGO" and not os_atual.get("pago_em"):
+        campos["pago_em"] = agora_br().isoformat()
 
     response = supabase.table("ordens_servico").update(campos).eq("id", os_id).eq("empresa_id", empresa_id).execute()
     return response.data[0]
