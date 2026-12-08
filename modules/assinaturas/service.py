@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
@@ -29,6 +30,13 @@ from .schemas import (
 )
 
 _log = logging.getLogger("mecanify.assinaturas")
+
+# Plano interno de R$ 2 (visivel_publico=false) só aparece com BILLING_PLANO_TESTE=1 (nunca ligar em produção aberta)
+PLANO_TESTE_SLUG = "teste"
+
+
+def _plano_teste_liberado() -> bool:
+    return os.getenv("BILLING_PLANO_TESTE", "").strip() == "1"
 
 
 def _valor_do_ciclo(plano: dict[str, Any], ciclo: str) -> float:
@@ -163,6 +171,10 @@ def obter_assinatura_detalhada(empresa_id: str) -> dict[str, Any]:
         )
 
     planos_publicos = listar_planos_catalogo(apenas_publicos=True)
+    if _plano_teste_liberado():
+        teste = obter_plano_por_slug(PLANO_TESTE_SLUG)
+        if teste and teste.get("ativo"):
+            planos_publicos = [*planos_publicos, teste]
     return {
         "assinatura": resumo,
         "planos_disponiveis": planos_publicos,
@@ -180,7 +192,10 @@ def iniciar_checkout(empresa_id: str, dados: CheckoutAssinaturaRequest) -> dict[
         )
 
     plano = obter_plano_por_slug(dados.plano_slug)
-    if not plano or not plano.get("ativo") or not plano.get("visivel_publico"):
+    permitido = bool(plano) and (
+        plano.get("visivel_publico") or (plano.get("slug") == PLANO_TESTE_SLUG and _plano_teste_liberado())
+    )
+    if not plano or not plano.get("ativo") or not permitido:
         raise HTTPException(status_code=404, detail="Plano selecionado não encontrado para contratação.")
 
     valor = _valor_do_ciclo(plano, dados.ciclo)

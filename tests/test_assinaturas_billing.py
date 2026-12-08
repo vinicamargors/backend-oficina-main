@@ -462,3 +462,33 @@ def test_stripe_checkout_pix_usa_cobranca_avulsa(monkeypatch):
     assert res["client_secret"] == "cs_pix_secret"
     assert res["subscription_id"] is None
     assert chamadas[-1][2]["mode"] == "payment"
+
+
+def test_plano_teste_2_reais_so_libera_com_flag(monkeypatch):
+    emp_id = str(uuid4())
+    p_basico = {"id": "pb", "slug": "basico", "nome": "Básico", "valor_mensal": 49.99, "valor_anual": 499.90, "ativo": True, "visivel_publico": True}
+    p_teste = {"id": "pt", "slug": "teste", "nome": "Teste R$ 2", "valor_mensal": 2.0, "valor_anual": 2.0, "ativo": True, "visivel_publico": False}
+    fake = _FakeSupa(
+        {
+            "empresas": [{"id": emp_id, "nome_fantasia": "Oficina Teste", "cnpj": "12345678000190"}],
+            "planos": [p_basico, p_teste],
+            "assinaturas": [{"id": "a1", "empresa_id": emp_id, "plano": "basico", "plano_id": "pb", "status": "TESTE", "ciclo": "MENSAL"}],
+            "assinatura_pagamentos": [],
+            "usuarios": [],
+        }
+    )
+    monkeypatch.setattr(service, "supabase", fake)
+    monkeypatch.setattr(core_ass, "supabase", fake)
+    monkeypatch.setattr(service, "listar_planos_catalogo", lambda apenas_publicos=True: [p_basico])
+    monkeypatch.setattr(service, "obter_plano_por_slug", lambda slug: p_teste if slug == "teste" else p_basico)
+
+    monkeypatch.delenv("BILLING_PLANO_TESTE", raising=False)
+    det_sem = service.obter_assinatura_detalhada(emp_id)
+    assert [p["slug"] for p in det_sem["planos_disponiveis"]] == ["basico"]
+    with pytest.raises(HTTPException) as err:
+        service.iniciar_checkout(emp_id, schemas.CheckoutAssinaturaRequest(plano_slug="teste", ciclo="MENSAL", forma_pagamento="PIX"))
+    assert err.value.status_code == 404
+
+    monkeypatch.setenv("BILLING_PLANO_TESTE", "1")
+    det_com = service.obter_assinatura_detalhada(emp_id)
+    assert [p["slug"] for p in det_com["planos_disponiveis"]] == ["basico", "teste"]
