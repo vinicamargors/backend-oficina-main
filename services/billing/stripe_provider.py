@@ -157,6 +157,7 @@ class StripeProvider(BillingProvider):
                 "line_items[0][price_data][unit_amount]": str(centavos),
                 "line_items[0][price_data][recurring][interval]": interval,
                 "line_items[0][quantity]": "1",
+                "subscription_data[description]": f"Mecanify — Plano {plano_nome} ({'Anual' if ciclo == 'ANUAL' else 'Mensal'})",
                 "subscription_data[metadata][empresa_id]": empresa_id,
                 "subscription_data[metadata][plano_nome]": plano_nome,
                 "subscription_data[metadata][ciclo]": ciclo,
@@ -230,6 +231,10 @@ class StripeProvider(BillingProvider):
         vencimento: str,
     ) -> ResultadoCobranca:
         centavos = int(round(float(valor) * 100))
+        rodape = os.getenv(
+            "STRIPE_INVOICE_FOOTER",
+            "Mecanify Gestão Automotiva — Liberação automática após confirmação do pagamento.",
+        ).strip()[:500]
         session = self._request(
             "POST",
             "/checkout/sessions",
@@ -247,6 +252,10 @@ class StripeProvider(BillingProvider):
                 "line_items[0][price_data][product_data][name]": descricao[:120],
                 "line_items[0][price_data][unit_amount]": str(centavos),
                 "line_items[0][quantity]": "1",
+                "payment_intent_data[description]": descricao[:200],
+                "invoice_creation[enabled]": "true",
+                "invoice_creation[invoice_data][description]": descricao[:200],
+                "invoice_creation[invoice_data][footer]": rodape,
                 "metadata[empresa_id]": empresa_id,
                 "return_url": self.return_url,
             },
