@@ -5,6 +5,7 @@ from uuid import UUID
 class ClienteBase(BaseModel):
     nome: str = Field(..., max_length=150)
     telefone: str = Field(..., max_length=20)
+    email: Optional[str] = Field(None, max_length=255)
     cpf_cnpj: Optional[str] = Field(None, max_length=20)
     endereco: Optional[str] = None
     empresa_id: UUID
@@ -16,6 +17,7 @@ class ClienteCreate(ClienteBase):
 class ClienteUpdate(BaseModel):
     nome: Optional[str] = Field(None, max_length=150)
     telefone: Optional[str] = Field(None, max_length=20)
+    email: Optional[str] = Field(None, max_length=255)
     cpf_cnpj: Optional[str] = Field(None, max_length=20)
     endereco: Optional[str] = None
 

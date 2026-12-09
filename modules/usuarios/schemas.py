@@ -15,7 +15,8 @@ class UsuarioBase(BaseModel):
     vale_refeicao: Optional[float] = 0.0
     paga_hora_extra: Optional[bool] = False
     valor_hora_extra: Optional[float] = 0.0
-    estrelas_media: Optional[float] = 5.0
+    bate_ponto: Optional[bool] = None
+    estrelas_media: Optional[float] = None
     total_avaliacoes: Optional[int] = 0
 
 class UsuarioCreate(UsuarioBase):
@@ -35,6 +36,7 @@ class UsuarioUpdate(BaseModel):
     vale_refeicao: Optional[float] = None
     paga_hora_extra: Optional[bool] = None
     valor_hora_extra: Optional[float] = None
+    bate_ponto: Optional[bool] = None
     estrelas_media: Optional[float] = None
     total_avaliacoes: Optional[int] = None
 
@@ -46,6 +48,7 @@ class UsuarioEquipeResponse(BaseModel):
     telefone: Optional[str] = None
     cargo: str
     ativo: bool = True
+    bate_ponto: bool = True
     empresa_id: Optional[UUID] = None
     estrelas_media: Optional[float] = None
     total_avaliacoes: Optional[int] = None

@@ -1,6 +1,8 @@
 import calendar
+import logging
 import math
-from datetime import datetime, date
+import os
+from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 from fastapi import HTTPException
 from postgrest.exceptions import APIError
@@ -8,6 +10,8 @@ from core.avaliacao_token import gerar_token, ler_token
 from core.database import supabase
 from core.security import garantir_da_empresa
 from core.tempo import agora_br, para_br
+from services.notificacoes import enviar_email_avaliacao
+from services.whatsapp import enviar_mensagem_whatsapp
 from .schemas import (
     EscalaFolgaCreate,
     PontoEletronicoCreate,
@@ -84,7 +88,31 @@ def listar_pontos(empresa_id: str, data_filtro: Optional[str] = None):
         itens.append(row)
     return itens
 
+def listar_meus_pontos_hoje(empresa_id: str, usuario: dict):
+    hoje = str(agora_br().date())
+    return (
+        supabase.table("pontos_eletronicos")
+        .select("*, usuarios(nome)")
+        .eq("empresa_id", empresa_id)
+        .eq("usuario_id", str(usuario["id"]))
+        .eq("data", hoje)
+        .order("created_at", desc=False)
+        .execute()
+        .data
+        or []
+    )
+
+
 def registrar_ponto(empresa_id: str, usuario: dict, dados: PontoEletronicoCreate):
+    bate_ponto = usuario.get("bate_ponto")
+    if bate_ponto is None:
+        bate_ponto = usuario.get("cargo") not in ("DONO", "master")
+    if not bate_ponto:
+        raise HTTPException(
+            status_code=403,
+            detail="Seu usuário está configurado para não registrar ponto eletrônico.",
+        )
+
     # Usuário = quem está logado; data e hora = relógio do servidor em Brasília. Nada disso é aceito do cliente.
     agora = agora_br()
     data_registro = agora.date()
@@ -149,28 +177,128 @@ def listar_avaliacoes(empresa_id: str):
         itens.append(row)
     return itens
 
+_log = logging.getLogger("mecanify.equipe")
 STATUS_AVALIAVEL = ("FINALIZADO", "PAGO")
+DIAS_VALIDADE_AVALIACAO = 7
+
+
+def _marcar_envio_avaliacao(os_id: str, canal: str, agora: datetime | None = None) -> datetime:
+    ref = agora or datetime.now(timezone.utc)
+    expira = ref + timedelta(days=DIAS_VALIDADE_AVALIACAO)
+    supabase.table("ordens_servico").update(
+        {
+            "avaliacao_enviada_em": ref.isoformat(),
+            "avaliacao_expira_em": expira.isoformat(),
+            "avaliacao_canal": canal,
+        }
+    ).eq("id", os_id).execute()
+    return expira
+
+
+def _link_publico_avaliacao(os_id: str) -> tuple[str, str, str]:
+    token = gerar_token(os_id)
+    caminho = f"/?modo=avaliar&token={token}"
+    base = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+    return token, caminho, f"{base}{caminho}"
 
 
 def gerar_link_avaliacao(empresa_id: str, os_id: str):
-    """Link que o atendente manda ao cliente. Só para OS da empresa já finalizada ou paga."""
+    """Link que o atendente/mecânico manda ao cliente. Só para OS da empresa já finalizada ou paga."""
     garantir_da_empresa("ordens_servico", os_id, empresa_id, "OS")
-    status = supabase.table("ordens_servico").select("status").eq("id", os_id).execute().data[0]["status"]
-    if status not in STATUS_AVALIAVEL:
+    os_row = (
+        supabase.table("ordens_servico")
+        .select("status, avaliacao_expira_em")
+        .eq("id", os_id)
+        .execute()
+        .data[0]
+    )
+    if os_row["status"] not in STATUS_AVALIAVEL:
         raise HTTPException(status_code=400, detail="A avaliação só fica disponível depois que a OS é finalizada.")
-    token = gerar_token(os_id)
-    return {"token": token, "caminho": f"/?modo=avaliar&token={token}"}
+    token, caminho, _ = _link_publico_avaliacao(os_id)
+    return {"token": token, "caminho": caminho, "expira_em": os_row.get("avaliacao_expira_em")}
+
+
+def enviar_convite_avaliacao(empresa_id: str, os_id: str, canal: str, email_destino: Optional[str] = None):
+    """Registra envio manual (WhatsApp ou E-mail Brevo) e cancela o disparo automático futuro."""
+    garantir_da_empresa("ordens_servico", os_id, empresa_id, "OS")
+    rows = (
+        supabase.table("ordens_servico")
+        .select("id, status, clientes(id, nome, telefone, email), veiculos(modelo, placa), empresas(nome_fantasia)")
+        .eq("id", os_id)
+        .eq("empresa_id", empresa_id)
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Ordem de Serviço não encontrada.")
+    os_row = rows[0]
+    if os_row["status"] not in STATUS_AVALIAVEL:
+        raise HTTPException(status_code=400, detail="A avaliação só fica disponível depois que a OS é finalizada.")
+
+    cliente = os_row.get("clientes") or {}
+    veiculo = os_row.get("veiculos") or {}
+    empresa = os_row.get("empresas") or {}
+    nome_cliente = cliente.get("nome") or "Cliente"
+    nome_oficina = empresa.get("nome_fantasia") or "Mecanify"
+    veiculo_str = " · ".join(p for p in [veiculo.get("modelo"), veiculo.get("placa")] if p)
+
+    token, caminho, url_completa = _link_publico_avaliacao(os_id)
+
+    if canal == "EMAIL":
+        destino = (email_destino or cliente.get("email") or "").strip()
+        if not destino:
+            raise HTTPException(status_code=400, detail="Cliente sem e-mail cadastrado. Informe um e-mail para enviar.")
+        ok, modo = enviar_email_avaliacao(
+            destino=destino,
+            nome_cliente=nome_cliente,
+            nome_oficina=nome_oficina,
+            veiculo=veiculo_str,
+            link=url_completa,
+        )
+        if not ok:
+            raise HTTPException(status_code=502, detail="Não foi possível enviar o e-mail de avaliação agora.")
+        if email_destino and cliente.get("id") and not cliente.get("email"):
+            supabase.table("clientes").update({"email": destino}).eq("id", cliente["id"]).execute()
+        expira_em = _marcar_envio_avaliacao(os_id, "EMAIL")
+        return {
+            "sucesso": True,
+            "canal": f"EMAIL ({modo})",
+            "caminho": caminho,
+            "expira_em": expira_em,
+            "mensagem": f"Convite de avaliação enviado por e-mail para {destino}.",
+        }
+
+    telefone = (cliente.get("telefone") or "").strip()
+    if not telefone:
+        raise HTTPException(status_code=400, detail="Cliente sem telefone/WhatsApp cadastrado.")
+    expira_em = _marcar_envio_avaliacao(os_id, "WHATSAPP_MANUAL")
+    return {
+        "sucesso": True,
+        "canal": "WHATSAPP",
+        "caminho": caminho,
+        "expira_em": expira_em,
+        "mensagem": "Link de avaliação gerado para envio via WhatsApp (envio automático desativado para esta OS).",
+    }
 
 
 def _os_do_token(token: str) -> dict:
-    """Resolve o token na OS (com cliente e veículo). Token ruim e OS inexistente dão o mesmo 404."""
+    """Resolve o token na OS (com cliente, veículo e mecânico). Token ruim e OS inexistente dão o mesmo 404."""
     nao_achou = HTTPException(status_code=404, detail="Link de avaliação inválido ou expirado.")
     os_id = ler_token(token)
     if not os_id:
         raise nao_achou
-    achou = supabase.table("ordens_servico").select(
-        "id, empresa_id, mecanico_responsavel_id, clientes(nome), veiculos(modelo, placa)"
-    ).eq("id", os_id).execute().data
+    achou = (
+        supabase.table("ordens_servico")
+        .select(
+            "id, empresa_id, mecanico_responsavel_id, avaliacao_enviada_em, avaliacao_expira_em, "
+            "clientes(nome), veiculos(modelo, placa), usuarios(nome)"
+        )
+        .eq("id", os_id)
+        .execute()
+        .data
+    )
     if not achou:
         raise nao_achou
     return achou[0]
@@ -180,21 +308,47 @@ def _ja_avaliada(os_id: str) -> bool:
     return bool(supabase.table("avaliacoes_os").select("id").eq("os_id", os_id).execute().data)
 
 
+def _avaliacao_expirada(os_row: dict) -> bool:
+    exp = os_row.get("avaliacao_expira_em")
+    if not exp:
+        return False
+    try:
+        dt = datetime.fromisoformat(str(exp).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) > dt
+    except ValueError:
+        return False
+
+
 def obter_info_avaliacao(token: str):
     os_row = _os_do_token(token)
+    cliente = os_row.get("clientes") or {}
     veiculo = os_row.get("veiculos") or {}
+    mecanico = os_row.get("usuarios") or {}
     return {
+        "cliente_nome": cliente.get("nome") or "",
         "veiculo_modelo": veiculo.get("modelo") or "",
         "veiculo_placa": veiculo.get("placa") or "",
+        "mecanico_nome": mecanico.get("nome"),
         "ja_avaliada": _ja_avaliada(os_row["id"]),
+        "expirada": _avaliacao_expirada(os_row),
+        "expira_em": os_row.get("avaliacao_expira_em"),
     }
 
 
 def registrar_avaliacao(dados: AvaliacaoPublicaCreate):
     os_row = _os_do_token(dados.token)
+    if _avaliacao_expirada(os_row):
+        raise HTTPException(status_code=410, detail="O prazo de 7 dias para responder esta avaliação expirou.")
     ja_avaliada = HTTPException(status_code=409, detail="Esta OS já foi avaliada. Obrigado!")
     if _ja_avaliada(os_row["id"]):
         raise ja_avaliada
+
+    if dados.nota_servico is not None and dados.nota_atendimento is not None and dados.nota_prazo is not None:
+        media_os = round((dados.nota_servico + dados.nota_atendimento + dados.nota_prazo) / 3.0, 2)
+    else:
+        media_os = round(float(dados.nota or 5.0), 2)
 
     cliente = os_row.get("clientes") or {}
     veiculo = os_row.get("veiculos") or {}
@@ -205,7 +359,10 @@ def registrar_avaliacao(dados: AvaliacaoPublicaCreate):
         "cliente_nome": cliente.get("nome") or "Cliente",
         "veiculo_modelo": veiculo.get("modelo") or "",
         "veiculo_placa": veiculo.get("placa") or "",
-        "nota": dados.nota,
+        "nota": media_os,
+        "nota_servico": dados.nota_servico,
+        "nota_atendimento": dados.nota_atendimento,
+        "nota_prazo": dados.nota_prazo,
         "comentario": (dados.comentario or "").strip() or None,
     }
     try:
@@ -222,6 +379,64 @@ def registrar_avaliacao(dados: AvaliacaoPublicaCreate):
         usr = supabase.table("usuarios").select("nome").eq("id", registro["mecanico_id"]).execute().data
         registro["mecanico_nome"] = usr[0]["nome"] if usr else None
     return registro
+
+
+def processar_avaliacoes_automaticas(agora: Optional[datetime] = None) -> dict:
+    """
+    Envia avaliação automática via WhatsApp (Evolution/Baileys ou mock) para OS pagas há >= 24h
+    que ainda não tiveram envio manual/automático e ainda não foram avaliadas.
+    """
+    ref = agora or datetime.now(timezone.utc)
+    corte_24h = (ref - timedelta(hours=24)).isoformat()
+    janela_max = (ref - timedelta(days=14)).isoformat()
+
+    pendentes = (
+        supabase.table("ordens_servico")
+        .select("id, empresa_id, clientes(nome, telefone), veiculos(modelo, placa), empresas(nome_fantasia)")
+        .eq("status", "PAGO")
+        .is_("avaliacao_enviada_em", "null")
+        .lte("pago_em", corte_24h)
+        .gte("pago_em", janela_max)
+        .limit(50)
+        .execute()
+        .data
+        or []
+    )
+
+    enviados = 0
+    ignorados = 0
+    for os_row in pendentes:
+        os_id = str(os_row["id"])
+        if _ja_avaliada(os_id):
+            _marcar_envio_avaliacao(os_id, "JA_AVALIADA", ref)
+            ignorados += 1
+            continue
+
+        cliente = os_row.get("clientes") or {}
+        telefone = (cliente.get("telefone") or "").strip()
+        if not telefone:
+            ignorados += 1
+            continue
+
+        nome_cliente = cliente.get("nome") or "Cliente"
+        nome_oficina = (os_row.get("empresas") or {}).get("nome_fantasia") or "nossa oficina"
+        veiculo = os_row.get("veiculos") or {}
+        veiculo_txt = " ".join(p for p in [veiculo.get("modelo"), veiculo.get("placa")] if p) or "seu veículo"
+        _, _, url_completa = _link_publico_avaliacao(os_id)
+
+        texto = (
+            f"Olá, {nome_cliente}! Aqui é da {nome_oficina}.\n"
+            f"Como ficou o serviço no {veiculo_txt}? Leva menos de 1 minuto para avaliar (link válido por 7 dias):\n"
+            f"{url_completa}"
+        )
+        res_wpp = enviar_mensagem_whatsapp(telefone, texto)
+        if res_wpp.get("ok"):
+            _marcar_envio_avaliacao(os_id, "WHATSAPP_AUTO", ref)
+            enviados += 1
+        else:
+            ignorados += 1
+
+    return {"verificadas": len(pendentes), "enviadas": enviados, "ignoradas": ignorados}
 
 
 # ==========================================

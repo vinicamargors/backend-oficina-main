@@ -29,6 +29,10 @@ def delete_escala(empresa_id: UUID, escala_id: UUID):
 def get_pontos(empresa_id: UUID, data: Optional[str] = Query(None, description="YYYY-MM-DD")):
     return service.listar_pontos(str(empresa_id), data)
 
+@router.get("/pontos/{empresa_id}/meus-hoje", response_model=List[schemas.PontoEletronicoResponse])
+def get_meus_pontos_hoje(empresa_id: UUID, usuario: dict = Depends(validar_passaporte)):
+    return service.listar_meus_pontos_hoje(str(empresa_id), usuario)
+
 @router.post("/pontos/{empresa_id}", response_model=schemas.PontoEletronicoResponse)
 def post_ponto(empresa_id: UUID, ponto: schemas.PontoEletronicoCreate, usuario: dict = Depends(validar_passaporte)):
     return service.registrar_ponto(str(empresa_id), usuario, ponto)
@@ -41,9 +45,17 @@ def post_ponto(empresa_id: UUID, ponto: schemas.PontoEletronicoCreate, usuario: 
 def get_avaliacoes(empresa_id: UUID):
     return service.listar_avaliacoes(str(empresa_id))
 
-@router.get("/avaliacoes/{empresa_id}/link/{os_id}", response_model=schemas.LinkAvaliacaoResponse, dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "ATENDENTE", "master"))])
+@router.get("/avaliacoes/{empresa_id}/link/{os_id}", response_model=schemas.LinkAvaliacaoResponse, dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "ATENDENTE", "MECANICO", "master"))])
 def get_link_avaliacao(empresa_id: UUID, os_id: UUID):
     return service.gerar_link_avaliacao(str(empresa_id), str(os_id))
+
+@router.post("/avaliacoes/{empresa_id}/enviar/{os_id}", response_model=schemas.EnviarAvaliacaoResponse, dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "ATENDENTE", "MECANICO", "master"))])
+def post_enviar_avaliacao(empresa_id: UUID, os_id: UUID, dados: schemas.EnviarAvaliacaoRequest):
+    return service.enviar_convite_avaliacao(str(empresa_id), str(os_id), dados.canal, dados.email_destino)
+
+@router.post("/avaliacoes/processar-automaticas", dependencies=[Depends(exigir_cargos("master"))])
+def post_processar_avaliacoes_automaticas():
+    return service.processar_avaliacoes_automaticas()
 
 # ROTAS PÚBLICAS (sem login): o cliente abre o link do WhatsApp. Tudo é derivado da OS que o token assinado aponta.
 @router.get("/avaliar/{token}", response_model=schemas.AvaliacaoPublicaInfo)
