@@ -275,3 +275,33 @@ def test_exportar_zip_xmls_gera_arquivo_valido():
     with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
         assert zf.namelist() == ["NFE_101.xml"]
         assert zf.read("NFE_101.xml") == b"<NFe>ok</NFe>"
+
+
+def test_extrair_cep_oficina_cliente_e_ambiente_apenas_master():
+    resp = config_service._formatar_resposta_config(
+        {"id": str(uuid4()), "cnpj": "12345678000199", "endereco": "Rua Doutor Elcio, 240, Osasco - SP, 06080-100", "inscricao_estadual": "110042490114"},
+        {},
+    )
+    assert resp["cep"] == "06080100"
+    assert resp["numero_endereco"] == "240"
+    assert resp["inscricao_estadual"] == "110042490114"
+
+    cli = emissao_service._enriquecer_cliente_cadastro(
+        {"id": str(uuid4()), "nome": "Carlos", "endereco": "Av Brasil, 55 — CEP 06010-060"}
+    )
+    assert cli["cep"] == "06010060"
+    assert cli["numero_endereco"] == "55"
+
+    # Non-master cannot alter fiscal_ambiente
+    fake_sb = MagicMock()
+    tbl_cfg = _tbl([{"id": "c1", "empresa_id": "e1", "fiscal_ambiente": "HOMOLOGACAO"}])
+    fake_sb.table.side_effect = lambda n: _tbl([{"id": "e1", "cnpj": "12345678000199"}]) if n == "empresas" else tbl_cfg
+    with patch.object(config_service, "supabase", fake_sb):
+        config_service.atualizar_config_fiscal(
+            "e1",
+            f_schemas.FiscalConfigUpdate(inscricao_estadual="999", fiscal_ambiente="PRODUCAO"),
+            usuario={"cargo": "DONO"},
+        )
+    upd_payload = tbl_cfg.update.call_args[0][0]
+    assert "fiscal_ambiente" not in upd_payload
+    assert upd_payload["inscricao_estadual"] == "999"

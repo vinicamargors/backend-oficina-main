@@ -20,6 +20,19 @@ def _limpar_digitos(v: Optional[str]) -> str:
     return re.sub(r"\D", "", v or "")
 
 
+def _extrair_cep_e_numero(endereco: Optional[str]) -> tuple[str, str]:
+    """Extrai CEP (8 dígitos) e número do logradouro de endereço em texto livre, quando existir."""
+    txt = (endereco or "").strip()
+    if not txt:
+        return "", ""
+    m_cep = re.search(r"\b(\d{5})-?(\d{3})\b", txt)
+    cep = f"{m_cep.group(1)}{m_cep.group(2)}" if m_cep else ""
+    sem_cep = re.sub(r"\b\d{5}-?\d{3}\b", "", txt).replace("[Número]", "")
+    m_num = re.search(r",\s*(?:n[º°]?\.?\s*)?(\d{1,6}[A-Za-z]?)\b", sem_cep)
+    numero = m_num.group(1) if m_num else ""
+    return cep, numero
+
+
 def _carregar_empresa_e_config(empresa_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     emp_rows = supabase.table("empresas").select("*").eq("id", empresa_id).limit(1).execute().data or []
     if not emp_rows:
@@ -40,17 +53,20 @@ def _carregar_empresa_e_config(empresa_id: str) -> tuple[dict[str, Any], dict[st
 def _formatar_resposta_config(emp: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     cert_validade = cfg.get("certificado_validade")
     tem_certificado = bool(cert_validade or cfg.get("certificado_titular"))
+    cep_end, num_end = _extrair_cep_e_numero(emp.get("endereco"))
+    cep_atual = cfg.get("cep") or cep_end
+    num_atual = cfg.get("numero_endereco") or num_end
     return {
         "empresa_id": emp["id"],
         "nome_fantasia": emp.get("nome_fantasia") or "",
         "razao_social": emp.get("razao_social") or emp.get("nome_fantasia") or "",
         "cnpj": emp.get("cnpj") or "",
-        "inscricao_estadual": cfg.get("inscricao_estadual") or "",
+        "inscricao_estadual": cfg.get("inscricao_estadual") or emp.get("inscricao_estadual") or "",
         "inscricao_municipal": cfg.get("inscricao_municipal") or "",
         "regime_tributario": cfg.get("regime_tributario") or 1,
-        "cep": cfg.get("cep") or "",
+        "cep": cep_atual,
         "logradouro": cfg.get("logradouro") or "",
-        "numero_endereco": cfg.get("numero_endereco") or "",
+        "numero_endereco": num_atual,
         "complemento": cfg.get("complemento") or "",
         "bairro": cfg.get("bairro") or "",
         "cidade_ibge": cfg.get("cidade_ibge") or "",
@@ -70,7 +86,7 @@ def _formatar_resposta_config(emp: dict[str, Any], cfg: dict[str, Any]) -> dict[
         "pronto_para_emitir": bool(
             tem_certificado
             and len(_limpar_digitos(emp.get("cnpj"))) == 14
-            and _limpar_digitos(cfg.get("cep"))
+            and _limpar_digitos(cep_atual)
             and _limpar_digitos(cfg.get("cidade_ibge"))
         ),
     }
@@ -111,9 +127,15 @@ def _sincronizar_emitente_no_provedor(emp: dict[str, Any], cfg: dict[str, Any]) 
     return provider_id
 
 
-def atualizar_config_fiscal(empresa_id: str, dados: FiscalConfigUpdate) -> dict[str, Any]:
+def atualizar_config_fiscal(
+    empresa_id: str,
+    dados: FiscalConfigUpdate,
+    usuario: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     emp, cfg = _carregar_empresa_e_config(empresa_id)
     campos = dados.model_dump(exclude_unset=True, mode="json")
+    if usuario and usuario.get("cargo") != "master":
+        campos.pop("fiscal_ambiente", None)
     if "cep" in campos and campos["cep"]:
         campos["cep"] = _limpar_digitos(campos["cep"])
     if "cidade_ibge" in campos and campos["cidade_ibge"]:

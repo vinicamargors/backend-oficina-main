@@ -18,8 +18,12 @@ def get_fiscal_config(empresa_id: UUID):
 
 
 @config_router.put("/{empresa_id}", dependencies=[Depends(exigir_cargos("DONO", "master"))])
-def put_fiscal_config(empresa_id: UUID, dados: schemas.FiscalConfigUpdate):
-    return config_service.atualizar_config_fiscal(str(empresa_id), dados)
+def put_fiscal_config(
+    empresa_id: UUID,
+    dados: schemas.FiscalConfigUpdate,
+    usuario: dict = Depends(validar_passaporte),
+):
+    return config_service.atualizar_config_fiscal(str(empresa_id), dados, usuario)
 
 
 @config_router.post("/{empresa_id}/certificado", dependencies=[Depends(exigir_cargos("DONO", "master"))])

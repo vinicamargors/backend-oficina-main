@@ -18,7 +18,7 @@ from core.security import garantir_da_empresa
 from modules.os.historico import registrar_historico
 from services.fiscal import obter_provedor_fiscal
 from services.fiscal.corvo import CorvoFiscalProvider
-from .config_service import _carregar_empresa_e_config, _sincronizar_emitente_no_provedor
+from .config_service import _carregar_empresa_e_config, _extrair_cep_e_numero, _sincronizar_emitente_no_provedor
 from .schemas import EmitirOSRequest
 
 _log = logging.getLogger("mecanify.fiscal")
@@ -171,10 +171,20 @@ def _pendencias_cliente(cli: dict[str, Any]) -> list[str]:
     return faltando
 
 
+def _enriquecer_cliente_cadastro(cli: Optional[dict[str, Any]]) -> dict[str, Any]:
+    dados = dict(cli or {})
+    cep_end, num_end = _extrair_cep_e_numero(dados.get("endereco"))
+    if not _digitos(dados.get("cep")) and cep_end:
+        dados["cep"] = cep_end
+    if not (dados.get("numero_endereco") or "").strip() and num_end:
+        dados["numero_endereco"] = num_end
+    return dados
+
+
 def precheck_emissao_os(empresa_id: str, os_id: str, usuario: Optional[dict] = None) -> dict[str, Any]:
     emp, cfg = _carregar_empresa_e_config(empresa_id)
     os_row, itens = _carregar_os_completa(empresa_id, os_id)
-    cli = os_row.get("clientes") or {}
+    cli = _enriquecer_cliente_cadastro(os_row.get("clientes"))
 
     pecas = [i for i in itens if i.get("tipo") == "PECA"]
     servicos = [i for i in itens if i.get("tipo") in ("MAO_OBRA", "TERCEIRIZADO")]
