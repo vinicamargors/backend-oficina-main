@@ -8,6 +8,14 @@ class ClienteBase(BaseModel):
     email: Optional[str] = Field(None, max_length=255)
     cpf_cnpj: Optional[str] = Field(None, max_length=20)
     endereco: Optional[str] = None
+    cep: Optional[str] = Field(None, max_length=12)
+    logradouro: Optional[str] = Field(None, max_length=200)
+    numero_endereco: Optional[str] = Field(None, max_length=30)
+    complemento: Optional[str] = Field(None, max_length=100)
+    bairro: Optional[str] = Field(None, max_length=100)
+    cidade_ibge: Optional[str] = Field(None, max_length=10)
+    uf: Optional[str] = Field(None, max_length=2)
+    indicador_ie: Optional[int] = Field(None, ge=1, le=9)
     empresa_id: UUID
 
 class ClienteCreate(ClienteBase):
@@ -20,6 +28,14 @@ class ClienteUpdate(BaseModel):
     email: Optional[str] = Field(None, max_length=255)
     cpf_cnpj: Optional[str] = Field(None, max_length=20)
     endereco: Optional[str] = None
+    cep: Optional[str] = Field(None, max_length=12)
+    logradouro: Optional[str] = Field(None, max_length=200)
+    numero_endereco: Optional[str] = Field(None, max_length=30)
+    complemento: Optional[str] = Field(None, max_length=100)
+    bairro: Optional[str] = Field(None, max_length=100)
+    cidade_ibge: Optional[str] = Field(None, max_length=10)
+    uf: Optional[str] = Field(None, max_length=2)
+    indicador_ie: Optional[int] = Field(None, ge=1, le=9)
 
 class ClienteResponse(ClienteBase):
     id: UUID

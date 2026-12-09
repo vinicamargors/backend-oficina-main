@@ -26,6 +26,7 @@ from modules.equipe import router as equipe_router
 from modules.bot import router as bot_router
 from modules.assinaturas import router as assinaturas_router
 from modules.equipe import service as equipe_service
+from modules.fiscal import config_router as fiscal_config_router, notas_router as notas_fiscais_router
 
 
 @contextlib.asynccontextmanager
@@ -97,6 +98,8 @@ app.include_router(assinaturas_router.planos_router, prefix="/api/v1/planos", ta
 app.include_router(assinaturas_router.router, prefix="/api/v1/assinaturas", tags=["Planos e Assinaturas"])
 app.include_router(assinaturas_router.webhooks_router, prefix="/api/v1/webhooks", tags=["Webhooks"])
 app.include_router(assinaturas_router.admin_router, prefix="/api/v1/admin/assinaturas", tags=["Admin / Assinaturas"])
+app.include_router(fiscal_config_router, prefix="/api/v1/fiscal-config", tags=["Fiscal — Configuração"])
+app.include_router(notas_fiscais_router, prefix="/api/v1/notas-fiscais", tags=["Fiscal — Notas Fiscais"])
 
 
 # Liveness do processo (monitor externo e healthcheck do Docker). Não toca o banco de propósito:
