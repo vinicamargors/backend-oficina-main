@@ -320,12 +320,17 @@ class CorvoFiscalProvider(FiscalProvider):
     def emitir_nfe(self, provider_id: str, payload: dict, idempotency_key: str) -> ResultadoEmissao:
         cli = payload.get("customer") or {}
         addr_obj = self._endereco_tomador_corvo(cli.get("address") or {})
+        doc = _so_digitos(cli.get("document") or cli.get("taxId"))
+        ind_ie = 9 if len(doc) != 14 else int(cli.get("indIeDest") or 9)
         recipient_body: dict[str, Any] = {
-            "taxId": _so_digitos(cli.get("document") or cli.get("taxId")),
+            "taxId": doc,
             "name": (cli.get("name") or "Consumidor")[:200],
-            "indIeDest": int(cli.get("indIeDest") or 9),
+            "indIeDest": ind_ie,
             "address": addr_obj,
         }
+        ie_dest = _so_digitos(cli.get("state_registration"))
+        if ind_ie == 1 and ie_dest:
+            recipient_body["stateRegistration"] = ie_dest
         if cli.get("email"):
             recipient_body["email"] = cli["email"]
 

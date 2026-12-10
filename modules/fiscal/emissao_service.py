@@ -94,7 +94,7 @@ def _carregar_os_completa(empresa_id: str, os_id: str) -> tuple[dict[str, Any], 
     rows = (
         supabase.table("ordens_servico")
         .select(
-            "*, clientes(id, nome, telefone, email, cpf_cnpj, endereco, cep, logradouro, numero_endereco, complemento, bairro, cidade_ibge, uf, indicador_ie), "
+            "*, clientes(id, nome, telefone, email, cpf_cnpj, endereco, cep, logradouro, numero_endereco, complemento, bairro, cidade_ibge, uf, indicador_ie, inscricao_estadual), "
             "veiculos(placa, modelo)"
         )
         .eq("id", os_id)
@@ -160,8 +160,11 @@ def _analisar_lastro_pecas(empresa_id: str, pecas: list[dict[str, Any]]) -> dict
 
 def _pendencias_cliente(cli: dict[str, Any]) -> list[str]:
     faltando: list[str] = []
-    if len(_digitos(cli.get("cpf_cnpj"))) not in (11, 14):
+    doc = _digitos(cli.get("cpf_cnpj"))
+    if len(doc) not in (11, 14):
         faltando.append("CPF ou CNPJ")
+    elif len(doc) == 14 and int(cli.get("indicador_ie") or 9) == 1 and not _digitos(cli.get("inscricao_estadual")):
+        faltando.append("Inscrição Estadual (IE) do cliente")
     if len(_digitos(cli.get("cep"))) != 8:
         faltando.append("CEP")
     if not (cli.get("logradouro") or "").strip():
@@ -276,14 +279,18 @@ def _formatar_nota(n: dict[str, Any]) -> dict[str, Any]:
 
 
 def _montar_customer(cli: dict[str, Any]) -> dict[str, Any]:
+    doc = _digitos(cli.get("cpf_cnpj"))
+    ind_ie = 9 if len(doc) != 14 else int(cli.get("indicador_ie") or 9)
+    ie = _digitos(cli.get("inscricao_estadual")) if ind_ie == 1 else ""
     cep_limpo = _digitos(cli.get("cep"))
     ibge_limpo = _digitos(cli.get("cidade_ibge"))
     cidade_nome, cidade_uf = _resolver_municipio(ibge_limpo, cep_limpo)
     return {
-        "document": _digitos(cli.get("cpf_cnpj")),
+        "document": doc,
         "name": (cli.get("nome") or "Consumidor")[:120],
         "email": cli.get("email"),
-        "indIeDest": int(cli.get("indicador_ie") or 9),
+        "indIeDest": ind_ie,
+        "state_registration": ie or None,
         "address": {
             "zip_code": cep_limpo,
             "street": cli.get("logradouro") or "",

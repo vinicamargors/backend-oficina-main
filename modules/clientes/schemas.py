@@ -16,6 +16,7 @@ class ClienteBase(BaseModel):
     cidade_ibge: Optional[str] = Field(None, max_length=10)
     uf: Optional[str] = Field(None, max_length=2)
     indicador_ie: Optional[int] = Field(9, ge=1, le=9)
+    inscricao_estadual: Optional[str] = Field(None, max_length=30)
     empresa_id: UUID
 
 class ClienteCreate(ClienteBase):
@@ -36,6 +37,7 @@ class ClienteUpdate(BaseModel):
     cidade_ibge: Optional[str] = Field(None, max_length=10)
     uf: Optional[str] = Field(None, max_length=2)
     indicador_ie: Optional[int] = Field(None, ge=1, le=9)
+    inscricao_estadual: Optional[str] = Field(None, max_length=30)
 
 class ClienteResponse(ClienteBase):
     id: UUID

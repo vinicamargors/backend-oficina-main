@@ -382,3 +382,18 @@ def test_corvo_provider_headers_envelope_e_webhook():
     prov.validar_webhook({"X-Corvo-Signature": f"sha256={sig}"}, raw)
     with pytest.raises(HTTPException):
         prov.validar_webhook({"X-Corvo-Signature": "sha256=invalido"}, raw)
+
+    # PJ contribuinte ICMS (indIeDest=1 + IE) vs CPF (padrao 9)
+    cust_pj = emissao_service._montar_customer(
+        {"cpf_cnpj": "12345678000199", "nome": "Auto Ltda", "indicador_ie": 1, "inscricao_estadual": "110.042.490.114", "cep": "06000000", "cidade_ibge": "3534401", "uf": "SP"}
+    )
+    assert cust_pj["indIeDest"] == 1
+    assert cust_pj["state_registration"] == "110042490114"
+    cust_pf = emissao_service._montar_customer(
+        {"cpf_cnpj": "52998224725", "nome": "Vinicius", "indicador_ie": 1, "inscricao_estadual": "999", "cep": "06000000", "cidade_ibge": "3534401", "uf": "SP"}
+    )
+    assert cust_pf["indIeDest"] == 9
+    assert cust_pf["state_registration"] is None
+    assert "Inscrição Estadual (IE) do cliente" in emissao_service._pendencias_cliente(
+        {"cpf_cnpj": "12345678000199", "indicador_ie": 1, "cep": "06000000", "logradouro": "R A", "numero_endereco": "1", "bairro": "B", "cidade_ibge": "3534401", "uf": "SP"}
+    )
