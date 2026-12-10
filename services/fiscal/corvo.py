@@ -116,13 +116,17 @@ class CorvoFiscalProvider(FiscalProvider):
             err_msg = resp.text[:300]
             try:
                 body = resp.json()
-                err_msg = body.get("message") or body.get("error") or err_msg
-                detalhes = body.get("details")
-                if isinstance(detalhes, list) and detalhes:
-                    primeiro = detalhes[0]
-                    if isinstance(primeiro, dict) and primeiro.get("message"):
-                        campo = primeiro.get("field")
-                        err_msg = f"{campo}: {primeiro['message']}" if campo else str(primeiro["message"])
+                code = str(body.get("code") or "")
+                if code in ("ERROR_CERTIFICATE_NOT_FOUND", "CERTIFICATE_NOT_FOUND"):
+                    err_msg = "Certificado digital e-CNPJ A1 não cadastrado para esta oficina. Envie o arquivo .pfx em Dados da oficina → Fiscal e certificado."
+                else:
+                    err_msg = body.get("message") or body.get("error") or err_msg
+                    detalhes = body.get("details")
+                    if isinstance(detalhes, list) and detalhes:
+                        primeiro = detalhes[0]
+                        if isinstance(primeiro, dict) and primeiro.get("message"):
+                            campo = primeiro.get("field")
+                            err_msg = f"{campo}: {primeiro['message']}" if campo else str(primeiro["message"])
             except Exception:
                 pass
             raise HTTPException(status_code=502 if resp.status_code >= 500 else 400, detail=traduzir_rejeicao_sefaz(err_msg))

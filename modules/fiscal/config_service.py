@@ -97,7 +97,7 @@ def _carregar_empresa_e_config(empresa_id: str) -> tuple[dict[str, Any], dict[st
 def _certificado_dispensado_sandbox() -> bool:
     try:
         prov = obter_provedor_fiscal()
-        return isinstance(prov, MockFiscalProvider) or (isinstance(prov, CorvoFiscalProvider) and prov.eh_sandbox)
+        return isinstance(prov, MockFiscalProvider)
     except Exception:
         return False
 
