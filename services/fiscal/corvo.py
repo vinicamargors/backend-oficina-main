@@ -113,20 +113,28 @@ class CorvoFiscalProvider(FiscalProvider):
             raise HTTPException(status_code=502, detail="Falha de comunicação com o provedor fiscal Corvo.")
 
         if resp.status_code >= 400:
+            _log.warning("Corvo %s %s -> %s: %s", method, path, resp.status_code, resp.text[:500])
             err_msg = resp.text[:300]
             try:
                 body = resp.json()
                 code = str(body.get("code") or "")
                 if code in ("ERROR_CERTIFICATE_NOT_FOUND", "CERTIFICATE_NOT_FOUND"):
                     err_msg = "Certificado digital e-CNPJ A1 não cadastrado para esta oficina. Envie o arquivo .pfx em Dados da oficina → Fiscal e certificado."
+                elif "CNPJ" in code.upper() or "MISMATCH" in code.upper():
+                    err_msg = f"O CNPJ do certificado digital não confere com o CNPJ cadastrado na oficina. ({code})"
+                elif "EXPIRED" in code.upper():
+                    err_msg = f"O certificado digital enviado está vencido. ({code})"
+                elif "PASSWORD" in code.upper():
+                    err_msg = f"A senha informada para o certificado digital está incorreta. ({code})"
                 else:
-                    err_msg = body.get("message") or body.get("error") or err_msg
+                    msg = body.get("message") or body.get("error") or err_msg
                     detalhes = body.get("details")
                     if isinstance(detalhes, list) and detalhes:
                         primeiro = detalhes[0]
                         if isinstance(primeiro, dict) and primeiro.get("message"):
                             campo = primeiro.get("field")
-                            err_msg = f"{campo}: {primeiro['message']}" if campo else str(primeiro["message"])
+                            msg = f"{campo}: {primeiro['message']}" if campo else str(primeiro["message"])
+                    err_msg = f"{msg} [{code}]" if code and code not in str(msg) else str(msg)
             except Exception:
                 pass
             raise HTTPException(status_code=502 if resp.status_code >= 500 else 400, detail=traduzir_rejeicao_sefaz(err_msg))
