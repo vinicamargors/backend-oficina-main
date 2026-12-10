@@ -6,18 +6,62 @@ import os
 import re
 from typing import Any, Optional
 
+import httpx
 from fastapi import HTTPException
 
 from core.database import supabase
 from services.fiscal import obter_provedor_fiscal
+from services.fiscal.corvo import CorvoFiscalProvider
+from services.fiscal.mock_provider import MockFiscalProvider
 from services.fiscal.pfx_utils import ler_metadados_pfx
 from services.fiscal.provider import EmitentePayload
 from services.fiscal.token_contador import gerar_token_contador, ler_token_contador
 from .schemas import ContadorOnboardingSubmit, FiscalConfigUpdate
 
+_CACHE_MUNICIPIOS: dict[str, tuple[str, str]] = {}
+
 
 def _limpar_digitos(v: Optional[str]) -> str:
     return re.sub(r"\D", "", v or "")
+
+
+def _resolver_municipio(cidade_ibge: Optional[str], cep: Optional[str] = None) -> tuple[str, str]:
+    """Resolve `(nome_cidade, uf)` com cache em memória via IBGE/ViaCEP sem depender de coluna extra no banco."""
+    ibge = _limpar_digitos(cidade_ibge)
+    if ibge in _CACHE_MUNICIPIOS:
+        return _CACHE_MUNICIPIOS[ibge]
+
+    cep_limpo = _limpar_digitos(cep)
+    if len(cep_limpo) == 8:
+        try:
+            with httpx.Client(timeout=3.0) as cli:
+                r = cli.get(f"https://viacep.com.br/ws/{cep_limpo}/json/")
+                if r.status_code == 200:
+                    d = r.json()
+                    if not d.get("erro") and d.get("localidade"):
+                        res = (str(d["localidade"]), str(d.get("uf") or "").upper()[:2])
+                        if ibge:
+                            _CACHE_MUNICIPIOS[ibge] = res
+                        return res
+        except Exception:
+            pass
+
+    if len(ibge) == 7:
+        try:
+            with httpx.Client(timeout=3.0) as cli:
+                r = cli.get(f"https://servicodados.ibge.gov.br/api/v1/localidades/municipios/{ibge}")
+                if r.status_code == 200:
+                    d = r.json()
+                    nome = d.get("nome") or ""
+                    uf = (((d.get("microrregiao") or {}).get("mesorregiao") or {}).get("UF") or {}).get("sigla") or ""
+                    if nome:
+                        res = (str(nome), str(uf).upper()[:2])
+                        _CACHE_MUNICIPIOS[ibge] = res
+                        return res
+        except Exception:
+            pass
+
+    return "", ""
 
 
 def _extrair_cep_e_numero(endereco: Optional[str]) -> tuple[str, str]:
@@ -50,12 +94,21 @@ def _carregar_empresa_e_config(empresa_id: str) -> tuple[dict[str, Any], dict[st
     return emp_rows[0], cfg
 
 
+def _certificado_dispensado_sandbox() -> bool:
+    try:
+        prov = obter_provedor_fiscal()
+        return isinstance(prov, MockFiscalProvider) or (isinstance(prov, CorvoFiscalProvider) and prov.eh_sandbox)
+    except Exception:
+        return False
+
+
 def _formatar_resposta_config(emp: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     cert_validade = cfg.get("certificado_validade")
     tem_certificado = bool(cert_validade or cfg.get("certificado_titular"))
     cep_end, num_end = _extrair_cep_e_numero(emp.get("endereco"))
     cep_atual = cfg.get("cep") or cep_end
     num_atual = cfg.get("numero_endereco") or num_end
+    cert_ok = tem_certificado or _certificado_dispensado_sandbox()
     return {
         "empresa_id": emp["id"],
         "nome_fantasia": emp.get("nome_fantasia") or "",
@@ -84,7 +137,7 @@ def _formatar_resposta_config(emp: dict[str, Any], cfg: dict[str, Any]) -> dict[
         "certificado_validade": cert_validade,
         "certificado_titular": cfg.get("certificado_titular"),
         "pronto_para_emitir": bool(
-            tem_certificado
+            cert_ok
             and len(_limpar_digitos(emp.get("cnpj"))) == 14
             and _limpar_digitos(cep_atual)
             and _limpar_digitos(cfg.get("cidade_ibge"))
@@ -102,25 +155,35 @@ def _sincronizar_emitente_no_provedor(emp: dict[str, Any], cfg: dict[str, Any]) 
     if len(cnpj) != 14 or not _limpar_digitos(cfg.get("cidade_ibge")):
         return cfg.get("fiscal_provider_id")
 
+    cep_end, num_end = _extrair_cep_e_numero(emp.get("endereco"))
+    cep_atual = _limpar_digitos(cfg.get("cep") or cep_end)
+    cidade_nome, cidade_uf = _resolver_municipio(cfg.get("cidade_ibge"), cep_atual)
+
     provider = obter_provedor_fiscal()
     payload = EmitentePayload(
         cnpj=cnpj,
         razao_social=(emp.get("razao_social") or emp.get("nome_fantasia") or "Oficina"),
-        inscricao_estadual=cfg.get("inscricao_estadual"),
+        inscricao_estadual=cfg.get("inscricao_estadual") or emp.get("inscricao_estadual"),
         inscricao_municipal=cfg.get("inscricao_municipal"),
         regime_tributario=int(cfg.get("regime_tributario") or 1),
+        serie_nfe=int(cfg.get("serie_nfe") or 1),
         endereco={
-            "zip_code": _limpar_digitos(cfg.get("cep")),
+            "zip_code": cep_atual,
             "street": cfg.get("logradouro") or "",
-            "number": cfg.get("numero_endereco") or "S/N",
+            "number": cfg.get("numero_endereco") or num_end or "S/N",
             "complement": cfg.get("complemento") or "",
             "neighborhood": cfg.get("bairro") or "",
             "city_code": _limpar_digitos(cfg.get("cidade_ibge")),
-            "state": (cfg.get("uf") or "").upper()[:2],
+            "city": cidade_nome,
+            "state": (cfg.get("uf") or cidade_uf or "").upper()[:2],
         },
     )
-    provider_id = provider.cadastrar_ou_atualizar_emitente(payload, cfg.get("fiscal_provider_id"))
-    if provider_id and provider_id != cfg.get("fiscal_provider_id"):
+    provider_id_atual = cfg.get("fiscal_provider_id")
+    if provider_id_atual and cfg.get("fiscal_provider") and cfg.get("fiscal_provider") != provider.nome:
+        # Se mudou de provedor (ex: mock -> corvo), força novo cadastro no provedor ativo
+        provider_id_atual = None
+    provider_id = provider.cadastrar_ou_atualizar_emitente(payload, provider_id_atual)
+    if provider_id and (provider_id != cfg.get("fiscal_provider_id") or cfg.get("fiscal_provider") != provider.nome):
         supabase.table("configuracoes_empresa").update(
             {"fiscal_provider": provider.nome, "fiscal_provider_id": provider_id}
         ).eq("empresa_id", emp["id"]).execute()

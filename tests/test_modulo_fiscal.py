@@ -305,3 +305,80 @@ def test_extrair_cep_oficina_cliente_e_ambiente_apenas_master():
     upd_payload = tbl_cfg.update.call_args[0][0]
     assert "fiscal_ambiente" not in upd_payload
     assert upd_payload["inscricao_estadual"] == "999"
+
+
+def test_corvo_provider_headers_envelope_e_webhook():
+    import hashlib
+    import hmac
+    from services.fiscal.corvo import CorvoFiscalProvider
+
+    prov = CorvoFiscalProvider(api_key="corvo_test_abc", webhook_secret="wh_corvo_123")
+    assert prov.eh_sandbox is True
+    h = prov._headers({"Idempotency-Key": "idem-1"})
+    assert h["X-API-Key"] == "corvo_test_abc"
+    assert "Authorization" not in h
+
+    chamadas = []
+
+    class _FakeResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    class _FakeCli:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method, url, headers=None, json=None, files=None, data=None):
+            chamadas.append((method, url, headers, json, files, data))
+            if url.endswith("/v1/invoices") and json and json.get("type") == "nfe":
+                return _FakeResp(202, {"data": {"id": "inv-nfe-1", "type": "nfe", "status": "queued"}})
+            if url.endswith("/v1/invoices"):
+                return _FakeResp(202, {"data": {"id": "inv-nfse-1", "status": "queued"}})
+            return _FakeResp(200, {"data": {"id": "inv-nfse-1", "status": "authorized", "nfseNumber": 77, "accessKey": "CHAVE77"}})
+
+    with patch("services.fiscal.corvo.httpx.Client", return_value=_FakeCli()):
+        r_nfse = prov.emitir_nfse(
+            "comp-1",
+            {
+                "external_id": "os-1",
+                "competence_date": "2026-12-09",
+                "customer": {"document": "52998224725", "name": "Maria", "address": {"city": "Osasco", "state": "SP", "city_code": "3534401", "zip_code": "06000000"}},
+                "service": {"code": "14.01", "municipality_code": "3534401", "description": "Revisao", "amount": 200.0},
+            },
+            "idem-nfse",
+        )
+        r_nfe = prov.emitir_nfe(
+            "comp-1",
+            {
+                "external_id": "os-2",
+                "tPag": "17",
+                "customer": {"document": "52998224725", "name": "Maria", "address": {"street": "Rua A", "number": "10", "neighborhood": "Centro", "city": "Osasco", "state": "SP", "city_code": "3534401", "zip_code": "06000000"}},
+                "items": [{"code": "FLT1", "description": "Filtro", "ncm": "84212300", "cfop": "5405", "unit": "UN", "quantity": 1, "unit_price": 80.0, "csosn": "500"}],
+            },
+            "idem-nfe",
+        )
+        r_get = prov.consultar_nota("inv-nfse-1")
+
+    assert r_nfse.provider_doc_id == "inv-nfse-1"
+    assert r_nfse.status == "PROCESSANDO"
+    assert chamadas[0][3]["service"]["code"] == "140101"
+    assert r_nfe.provider_doc_id == "inv-nfe-1"
+    assert chamadas[1][3]["type"] == "nfe"
+    assert chamadas[1][3]["recipient"]["taxId"] == "52998224725"
+    assert chamadas[1][3]["payments"] == [{"tPag": "17", "amount": 80.0}]
+    assert r_get.status == "AUTORIZADA"
+    assert r_get.numero == 77
+
+    raw = b'{"type":"nfse.invoice.authorized","data":{"invoiceId":"inv-nfse-1"}}'
+    sig = hmac.new(b"wh_corvo_123", raw, hashlib.sha256).hexdigest()
+    prov.validar_webhook({"X-Corvo-Signature": f"sha256={sig}"}, raw)
+    with pytest.raises(HTTPException):
+        prov.validar_webhook({"X-Corvo-Signature": "sha256=invalido"}, raw)

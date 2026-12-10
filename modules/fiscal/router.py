@@ -111,6 +111,15 @@ def get_xml_nota(empresa_id: UUID, nota_id: UUID):
     )
 
 
+@notas_router.post("/{empresa_id}/{nota_id}/sincronizar", dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "ATENDENTE", "master"))])
+def post_sincronizar_nota(
+    empresa_id: UUID,
+    nota_id: UUID,
+    usuario: dict = Depends(validar_passaporte),
+):
+    return emissao_service.sincronizar_nota(str(empresa_id), str(nota_id), usuario)
+
+
 @notas_router.post("/{empresa_id}/{nota_id}/cancelar", dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "master"))])
 def post_cancelar_nota(
     empresa_id: UUID,

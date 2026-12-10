@@ -14,6 +14,7 @@ class EmitentePayload:
     inscricao_municipal: Optional[str]
     regime_tributario: int
     endereco: dict
+    serie_nfe: int = 1
 
 
 @dataclass
@@ -62,5 +63,5 @@ class FiscalProvider(ABC):
         ...
 
     @abstractmethod
-    def cancelar_nota(self, provider_doc_id: str, motivo: str) -> dict:
+    def cancelar_nota(self, provider_doc_id: str, motivo: str, tipo: str = "NFSE") -> dict:
         ...

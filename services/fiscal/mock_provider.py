@@ -89,5 +89,5 @@ class MockFiscalProvider(FiscalProvider):
     def baixar_xml(self, provider_doc_id: str) -> str:
         return f"<docMock id=\"{provider_doc_id}\" />"
 
-    def cancelar_nota(self, provider_doc_id: str, motivo: str) -> dict:
-        return {"ok": True, "provider_doc_id": provider_doc_id, "status": "CANCELADA", "motivo": motivo}
+    def cancelar_nota(self, provider_doc_id: str, motivo: str, tipo: str = "NFSE") -> dict:
+        return {"ok": True, "provider_doc_id": provider_doc_id, "status": "CANCELADA", "motivo": motivo, "tipo": tipo}

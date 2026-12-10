@@ -18,7 +18,13 @@ from core.security import garantir_da_empresa
 from modules.os.historico import registrar_historico
 from services.fiscal import obter_provedor_fiscal
 from services.fiscal.corvo import CorvoFiscalProvider
-from .config_service import _carregar_empresa_e_config, _extrair_cep_e_numero, _sincronizar_emitente_no_provedor
+from .config_service import (
+    _carregar_empresa_e_config,
+    _certificado_dispensado_sandbox,
+    _extrair_cep_e_numero,
+    _resolver_municipio,
+    _sincronizar_emitente_no_provedor,
+)
 from .schemas import EmitirOSRequest
 
 _log = logging.getLogger("mecanify.fiscal")
@@ -195,11 +201,12 @@ def precheck_emissao_os(empresa_id: str, os_id: str, usuario: Optional[dict] = N
     pend_cliente = _pendencias_cliente(cli)
 
     pend_oficina: list[str] = []
+    cep_oficina_end, _ = _extrair_cep_e_numero(emp.get("endereco"))
     if len(_digitos(emp.get("cnpj"))) != 14:
         pend_oficina.append("CNPJ da oficina")
-    if len(_digitos(cfg.get("cep"))) != 8 or len(_digitos(cfg.get("cidade_ibge"))) != 7:
-        pend_oficina.append("Endereço fiscal completo da oficina (CEP/IBGE)")
-    if not (cfg.get("certificado_validade") or cfg.get("certificado_titular")):
+    if len(_digitos(cfg.get("cep") or cep_oficina_end)) != 8 or len(_digitos(cfg.get("cidade_ibge"))) != 7:
+        pend_oficina.append("Endereço fiscal completo da oficina (CEP)")
+    if not _certificado_dispensado_sandbox() and not (cfg.get("certificado_validade") or cfg.get("certificado_titular")):
         pend_oficina.append("Certificado digital A1 (.pfx)")
 
     notas_existentes = (
@@ -269,20 +276,40 @@ def _formatar_nota(n: dict[str, Any]) -> dict[str, Any]:
 
 
 def _montar_customer(cli: dict[str, Any]) -> dict[str, Any]:
+    cep_limpo = _digitos(cli.get("cep"))
+    ibge_limpo = _digitos(cli.get("cidade_ibge"))
+    cidade_nome, cidade_uf = _resolver_municipio(ibge_limpo, cep_limpo)
     return {
         "document": _digitos(cli.get("cpf_cnpj")),
         "name": (cli.get("nome") or "Consumidor")[:120],
         "email": cli.get("email"),
+        "indIeDest": int(cli.get("indicador_ie") or 9),
         "address": {
-            "zip_code": _digitos(cli.get("cep")),
+            "zip_code": cep_limpo,
             "street": cli.get("logradouro") or "",
             "number": cli.get("numero_endereco") or "S/N",
             "complement": cli.get("complemento") or "",
             "neighborhood": cli.get("bairro") or "",
-            "city_code": _digitos(cli.get("cidade_ibge")),
-            "state": (cli.get("uf") or "").upper()[:2],
+            "city_code": ibge_limpo,
+            "city": cidade_nome,
+            "state": (cli.get("uf") or cidade_uf or "").upper()[:2],
         },
     }
+
+
+def _mapear_tpag(forma_pagamento: Optional[str]) -> str:
+    f = (forma_pagamento or "").lower()
+    if "pix" in f:
+        return "17"
+    if "crédito" in f or "credito" in f:
+        return "03"
+    if "débito" in f or "debito" in f:
+        return "04"
+    if "dinheiro" in f:
+        return "01"
+    if "boleto" in f or "faturado" in f:
+        return "15"
+    return "99"
 
 
 def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: Optional[dict] = None) -> dict[str, Any]:
@@ -304,10 +331,10 @@ def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: 
 
     if len(_digitos(emp.get("cnpj"))) != 14 or len(_digitos(cfg.get("cidade_ibge"))) != 7:
         raise HTTPException(status_code=400, detail="Complete o CNPJ e o endereço fiscal da oficina antes de emitir.")
-    if not (cfg.get("certificado_validade") or cfg.get("certificado_titular")):
+    if not _certificado_dispensado_sandbox() and not (cfg.get("certificado_validade") or cfg.get("certificado_titular")):
         raise HTTPException(status_code=400, detail="Envie o certificado digital e-CNPJ A1 nas configurações fiscais.")
 
-    cli = os_row.get("clientes") or {}
+    cli = _enriquecer_cliente_cadastro(os_row.get("clientes"))
     pend_cli = _pendencias_cliente(cli)
     if pend_cli:
         raise HTTPException(
@@ -364,7 +391,13 @@ def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: 
             )
         res = provider.emitir_nfe(
             provider_id,
-            {"environment": env_corvo, "customer": customer_payload, "items": nfe_items},
+            {
+                "environment": env_corvo,
+                "external_id": f"os_{os_id[:8]}_nfe_{ts}",
+                "tPag": _mapear_tpag(os_row.get("forma_pagamento")),
+                "customer": customer_payload,
+                "items": nfe_items,
+            },
             idem,
         )
         emitidas.append(_persistir_emissao(empresa_id, os_id, cli.get("id"), "NFE", ambiente_enum, valor_nfe, provider.nome, idem, res, usuario))
@@ -376,9 +409,12 @@ def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: 
             provider_id,
             {
                 "environment": env_corvo,
+                "external_id": f"os_{os_id[:8]}_nfse_{ts}",
+                "competence_date": date.today().isoformat(),
                 "customer": customer_payload,
                 "service": {
                     "code": cfg.get("item_lista_servico") or "14.01",
+                    "municipality_code": _digitos(cfg.get("cidade_ibge")),
                     "description": f"Manutenção e reparação automotiva - {veic_label} (OS {os_id[:8]})",
                     "amount": valor_nfse,
                 },
@@ -475,6 +511,16 @@ def listar_notas_fiscais(
         q = q.lt("created_at", f"{prox_ano:04d}-{prox_mes:02d}-01T00:00:00+00:00")
 
     res = pagina(q.order("created_at", desc=True), skip, limit)
+    for idx, n in enumerate(res["items"][:5]):
+        if n.get("status") == "PROCESSANDO" and n.get("provider") == "corvo" and n.get("provider_doc_id"):
+            try:
+                sincronizar_nota(empresa_id, n["id"], retornar_bruto=True, nota_row=n)
+                atualizado_row = supabase.table("notas_fiscais").select("*, clientes(nome), ordens_servico(veiculos(placa))").eq("id", n["id"]).limit(1).execute().data
+                if atualizado_row:
+                    res["items"][idx] = atualizado_row[0]
+            except Exception:
+                pass
+
     itens = [_formatar_nota(n) for n in res["items"]]
     if busca and busca.strip():
         termo = busca.strip().lower()
@@ -565,13 +611,67 @@ def exportar_zip_xmls(empresa_id: str, mes: str) -> tuple[bytes, str]:
     return buf.getvalue(), f"notas-fiscais-{mes}.zip"
 
 
+def sincronizar_nota(
+    empresa_id: str,
+    nota_id: str,
+    usuario: Optional[dict] = None,
+    retornar_bruto: bool = False,
+    nota_row: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    if not nota_row:
+        garantir_da_empresa("notas_fiscais", nota_id, empresa_id, "Nota fiscal")
+        nota_row = supabase.table("notas_fiscais").select("*").eq("id", nota_id).limit(1).execute().data[0]
+    if not nota_row.get("provider_doc_id"):
+        return nota_row if retornar_bruto else _formatar_nota(nota_row)
+
+    provider = obter_provedor_fiscal(nota_row.get("provider"))
+    res = provider.consultar_nota(nota_row["provider_doc_id"])
+    upd: dict[str, Any] = {
+        "status": res.status,
+        "numero": res.numero or nota_row.get("numero"),
+        "serie": res.serie or nota_row.get("serie"),
+        "chave_acesso": res.chave_acesso or nota_row.get("chave_acesso"),
+        "codigo_verificacao": res.codigo_verificacao or nota_row.get("codigo_verificacao"),
+        "protocolo": res.protocolo or nota_row.get("protocolo"),
+        "motivo_rejeicao": res.motivo_rejeicao,
+    }
+    if res.status == "AUTORIZADA":
+        if not nota_row.get("autorizada_em"):
+            upd["autorizada_em"] = datetime.now(timezone.utc).isoformat()
+        if not nota_row.get("xml_conteudo"):
+            try:
+                upd["xml_conteudo"] = provider.baixar_xml(nota_row["provider_doc_id"])
+            except Exception:
+                pass
+        if not nota_row.get("pdf_storage_path"):
+            try:
+                pdf = provider.baixar_pdf(nota_row["provider_doc_id"])
+                path = _salvar_pdf_storage(empresa_id, nota_id, nota_row["tipo"], upd.get("numero"), pdf)
+                if path:
+                    upd["pdf_storage_path"] = path
+            except Exception:
+                pass
+
+    atualizada = supabase.table("notas_fiscais").update(upd).eq("id", nota_id).execute().data[0]
+    if res.status != nota_row.get("status") and nota_row.get("os_id") and res.status in ("AUTORIZADA", "REJEITADA"):
+        label = "NF-e" if nota_row["tipo"] == "NFE" else "NFS-e"
+        registrar_historico(
+            empresa_id=empresa_id,
+            os_id=nota_row["os_id"],
+            tipo="NFE_EMITIDA" if nota_row["tipo"] == "NFE" else "NFSE_EMITIDA",
+            descricao=f"{label} nº {upd.get('numero') or '—'} atualizada para {res.status}.",
+            usuario=usuario,
+        )
+    return atualizada if retornar_bruto else _formatar_nota(atualizada)
+
+
 def cancelar_nota(empresa_id: str, nota_id: str, motivo: str, usuario: Optional[dict] = None) -> dict[str, Any]:
     garantir_da_empresa("notas_fiscais", nota_id, empresa_id, "Nota fiscal")
     row = supabase.table("notas_fiscais").select("*").eq("id", nota_id).execute().data[0]
-    if row.get("status") != "AUTORIZADA":
-        raise HTTPException(status_code=400, detail="Apenas notas autorizadas podem ser canceladas.")
+    if row.get("status") not in ("AUTORIZADA", "PROCESSANDO"):
+        raise HTTPException(status_code=400, detail="Apenas notas autorizadas ou em processamento podem ser canceladas.")
     if row.get("provider_doc_id"):
-        obter_provedor_fiscal(row.get("provider")).cancelar_nota(row["provider_doc_id"], motivo)
+        obter_provedor_fiscal(row.get("provider")).cancelar_nota(row["provider_doc_id"], motivo, tipo=row.get("tipo", "NFSE"))
 
     agora_iso = datetime.now(timezone.utc).isoformat()
     atualizada = (
@@ -597,7 +697,8 @@ def processar_webhook_corvo(headers: dict[str, str], raw_body: bytes, payload: d
     if isinstance(provider, CorvoFiscalProvider):
         provider.validar_webhook(headers, raw_body)
 
-    doc_id = str(payload.get("id") or (payload.get("data") or {}).get("id") or "")
+    dados = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    doc_id = str(dados.get("invoiceId") or dados.get("documentId") or dados.get("id") or payload.get("id") or "")
     if not doc_id:
         return {"ok": True, "ignorado": True}
 
@@ -606,7 +707,7 @@ def processar_webhook_corvo(headers: dict[str, str], raw_body: bytes, payload: d
         return {"ok": True, "ignorado": True}
     nota = rows[0]
 
-    res = provider._mapear_resultado(payload.get("data") or payload) if isinstance(provider, CorvoFiscalProvider) else None
+    res = provider._mapear_resultado(dados) if isinstance(provider, CorvoFiscalProvider) else None
     if not res:
         return {"ok": True}
 
@@ -621,15 +722,22 @@ def processar_webhook_corvo(headers: dict[str, str], raw_body: bytes, payload: d
     }
     if res.xml_conteudo:
         upd["xml_conteudo"] = res.xml_conteudo
-    if res.status == "AUTORIZADA" and not nota.get("autorizada_em"):
-        upd["autorizada_em"] = datetime.now(timezone.utc).isoformat()
-        try:
-            pdf = provider.baixar_pdf(doc_id)
-            path = _salvar_pdf_storage(nota["empresa_id"], nota["id"], nota["tipo"], upd.get("numero"), pdf)
-            if path:
-                upd["pdf_storage_path"] = path
-        except Exception:
-            pass
+    if res.status == "AUTORIZADA":
+        if not nota.get("autorizada_em"):
+            upd["autorizada_em"] = datetime.now(timezone.utc).isoformat()
+        if not upd.get("xml_conteudo") and not nota.get("xml_conteudo"):
+            try:
+                upd["xml_conteudo"] = provider.baixar_xml(doc_id)
+            except Exception:
+                pass
+        if not nota.get("pdf_storage_path"):
+            try:
+                pdf = provider.baixar_pdf(doc_id)
+                path = _salvar_pdf_storage(nota["empresa_id"], nota["id"], nota["tipo"], upd.get("numero"), pdf)
+                if path:
+                    upd["pdf_storage_path"] = path
+            except Exception:
+                pass
 
     supabase.table("notas_fiscais").update(upd).eq("id", nota["id"]).execute()
     return {"ok": True, "nota_id": nota["id"], "status": res.status}
