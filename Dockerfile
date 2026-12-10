@@ -8,6 +8,7 @@ RUN pip install -r requirements.txt
 
 COPY core core
 COPY modules modules
+COPY services services
 COPY main.py .
 
 RUN useradd --system --uid 10001 app
