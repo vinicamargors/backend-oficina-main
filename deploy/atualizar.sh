@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Roda a cada ~2 min por autotec-deploy.timer (e uma vez no boot). Idempotente: sem versão nova, não reinicia nada.
-# Passos: 1) lê o segredo do Vault  2) atualiza o repositório de deploy  3) puxa imagens  4) sobe o que mudou.
+# Passos: 1) lê o segredo do Vault  2) atualiza o repositório de deploy  3) puxa imagens  4) sobe com rollback automático se falhar.
 set -euo pipefail
 
 source /etc/autotec/vm.conf      # SECRET_OCID, REPO_URL, GIT_BRANCH (escrito pelo cloud-init)
@@ -35,7 +35,40 @@ systemctl enable --now autotec-backup.timer >/dev/null 2>&1
 if [ -n "${GHCR_READ_TOKEN:-}" ]; then
   echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
 fi
+
 cd /opt/autotec/deploy
+API_IMG="ghcr.io/vinicamargors/backend-oficina-main:${API_TAG:-main}"
+WEB_IMG="ghcr.io/vinicamargors/frontend-oficina-main:${WEB_TAG:-main}"
+FAILED_FILE="/etc/autotec/.failed-deploy-ids"
+
+PREV_API_ID="$(docker compose ps -q api 2>/dev/null | xargs -r docker inspect -f '{{.Image}}' 2>/dev/null || true)"
+PREV_WEB_ID="$(docker compose ps -q web 2>/dev/null | xargs -r docker inspect -f '{{.Image}}' 2>/dev/null || true)"
+
 docker compose pull --quiet
-docker compose up -d --remove-orphans
+
+NEW_API_ID="$(docker image inspect -f '{{.Id}}' "$API_IMG" 2>/dev/null || true)"
+NEW_WEB_ID="$(docker image inspect -f '{{.Id}}' "$WEB_IMG" 2>/dev/null || true)"
+NEW_PAIR="${NEW_API_ID}:${NEW_WEB_ID}"
+
+if [ -f "$FAILED_FILE" ] && [ "$(cat "$FAILED_FILE")" = "$NEW_PAIR" ] && [ -n "$PREV_API_ID" ]; then
+  echo "AVISO: imagem $NEW_PAIR falhou anteriormente; mantendo versão saudável ($PREV_API_ID) até novo push no GHCR."
+  docker tag "$PREV_API_ID" "$API_IMG" 2>/dev/null || true
+  [ -n "$PREV_WEB_ID" ] && docker tag "$PREV_WEB_ID" "$WEB_IMG" 2>/dev/null || true
+  exit 0
+fi
+
+if ! docker compose up -d --remove-orphans; then
+  echo "ERRO: nova imagem falhou ao subir/passar no healthcheck; revertendo para versão anterior..."
+  printf '%s' "$NEW_PAIR" > "$FAILED_FILE"
+  if [ -n "$PREV_API_ID" ]; then
+    docker tag "$PREV_API_ID" "$API_IMG" 2>/dev/null || true
+  fi
+  if [ -n "$PREV_WEB_ID" ]; then
+    docker tag "$PREV_WEB_ID" "$WEB_IMG" 2>/dev/null || true
+  fi
+  docker compose up -d --remove-orphans || true
+  exit 1
+fi
+
+rm -f "$FAILED_FILE"
 docker image prune -f >/dev/null

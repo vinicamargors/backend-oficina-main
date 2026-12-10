@@ -93,3 +93,17 @@ def test_scripts_de_backup():
         for sh in arquivos[:3]:
             r = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True)
             assert r.returncode == 0, f"{sh.name}: {r.stderr}"
+
+
+def test_dockerfile_copia_pasta_services_e_atualizar_tem_rollback():
+    from pathlib import Path
+    raiz = Path(main.__file__).parent
+    dockerfile = (raiz / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY services services" in dockerfile
+    assert "COPY core core" in dockerfile
+    assert "COPY modules modules" in dockerfile
+
+    atualizar = (raiz / "deploy" / "atualizar.sh").read_text(encoding="utf-8")
+    assert "PREV_API_ID" in atualizar
+    assert ".failed-deploy-ids" in atualizar
+    assert "docker tag" in atualizar

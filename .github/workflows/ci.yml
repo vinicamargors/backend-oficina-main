@@ -11,13 +11,39 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      # Sem .env.test os testes de integração (Supabase real) são pulados; rodam os de tenant e o de erro de infra.
+      # Sem .env.test os testes de integração (Supabase real) são pulados; rodam os unitários e os de infra.
       - run: python -m pytest tests -q -p no:warnings
         env: { SUPABASE_URL: "http://localhost", SUPABASE_SERVICE_KEY: x, GEMINI_API_KEY: x }
 
-  imagem:
+  smoke_docker:
     needs: testes
-    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build e smoke test do container em read-only (igual à produção)
+        run: |
+          docker build -t mecanify-api-smoke .
+          docker run -d --name api-smoke \
+            --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            -e SUPABASE_URL=http://localhost \
+            -e SUPABASE_SERVICE_KEY=smoke-key \
+            -p 127.0.0.1:8000:8000 \
+            mecanify-api-smoke
+          trap 'docker logs api-smoke || true; docker rm -f api-smoke || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/health | grep -q '"ok"'; then
+              echo "Container API saudavel na tentativa $i"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "FALHA: container da API nao ficou saudavel em 20s"
+          exit 1
+
+  imagem:
+    needs: [testes, smoke_docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions: { contents: read, packages: write }
     steps:
