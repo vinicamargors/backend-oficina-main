@@ -145,11 +145,13 @@ class CorvoFiscalProvider(FiscalProvider):
         body = resp.json()
         return body["data"] if isinstance(body, dict) and "data" in body else body
 
-    def _buscar_company_por_cnpj(self, cnpj: str) -> Optional[str]:
+    def _buscar_company_por_empresa_id(self, cnpj: str, empresa_id: Optional[str]) -> Optional[str]:
+        if not empresa_id:
+            return None
         resp = self._request("GET", "/v1/companies?limit=200")
         itens = self._unwrap(resp) or []
         for c in itens:
-            if _so_digitos(c.get("taxId")) == cnpj:
+            if _so_digitos(c.get("taxId")) == cnpj and str(c.get("externalId") or "") == str(empresa_id):
                 return str(c["id"])
         return None
 
@@ -208,13 +210,14 @@ class CorvoFiscalProvider(FiscalProvider):
                 **base_payload,
                 "taxId": cnpj,
                 "taxRegime": tax_regime,
+                **({"externalId": str(dados.empresa_id)} if dados.empresa_id else {}),
                 **({"simplesRate": "6.00"} if tax_regime == "Simples Nacional" else {}),
             }
             try:
                 resp = self._request("POST", "/v1/companies", json_body=create_payload)
                 cid = str(self._unwrap(resp)["id"])
             except HTTPException:
-                existente = self._buscar_company_por_cnpj(cnpj)
+                existente = self._buscar_company_por_empresa_id(cnpj, dados.empresa_id)
                 if not existente:
                     raise
                 cid = existente

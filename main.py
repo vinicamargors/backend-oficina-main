@@ -72,7 +72,7 @@ app.add_exception_handler(httpx.TransportError, _servico_indisponivel)
 _origens = os.getenv("ALLOWED_ORIGINS")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if _origens is None else [o.strip() for o in _origens.split(",") if o.strip()],
+    allow_origins=["https://app.mecanify.com.br"] if _origens is None else [o.strip() for o in _origens.split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

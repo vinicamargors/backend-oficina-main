@@ -49,7 +49,11 @@ runcmd:
       --query 'data."secret-bundle-content".content' --raw-output | base64 -d > /etc/autotec/api.env
     chmod 600 /etc/autotec/api.env
     . /etc/autotec/api.env
-    git clone --branch "$GIT_BRANCH" "https://${GIT_READ_TOKEN:+x-access-token:${GIT_READ_TOKEN}@}${REPO_URL}" /opt/autotec
+    askpass="$(mktemp /tmp/.git-askpass.XXXXXX)"
+    chmod 700 "$askpass"
+    printf '#!/bin/sh\necho "${GIT_READ_TOKEN:-}"\n' > "$askpass"
+    GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git clone --branch "$GIT_BRANCH" "https://${REPO_URL}" /opt/autotec
+    rm -f "$askpass"
   - chmod +x /opt/autotec/deploy/atualizar.sh
   - systemctl daemon-reload
   - systemctl enable --now autotec-deploy.timer

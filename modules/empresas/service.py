@@ -1,4 +1,5 @@
 import logging
+import re
 from fastapi import HTTPException
 from postgrest.exceptions import APIError
 from core.database import supabase, supabase_admin
@@ -104,6 +105,13 @@ def atualizar_empresa(empresa_id: str, cargo: str, dados: EmpresaUpdate):
 
     if not campos and not plano:
         raise HTTPException(status_code=400, detail="Nenhum dado enviado para atualização.")
+
+    if "cnpj" in campos and campos["cnpj"] is not None:
+        cnpj_digitos = re.sub(r"\D", "", str(campos["cnpj"]))
+        if cnpj_digitos:
+            outras = supabase.table("empresas").select("id, cnpj").neq("id", empresa_id).execute().data or []
+            if any(re.sub(r"\D", "", str(o.get("cnpj") or "")) == cnpj_digitos for o in outras):
+                raise HTTPException(status_code=409, detail="Já existe outra empresa cadastrada com este CNPJ.")
 
     if campos:
         response = supabase.table("empresas").update(campos).eq("id", empresa_id).execute()

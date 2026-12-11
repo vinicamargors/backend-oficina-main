@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
 from typing import Optional, List
 from uuid import UUID
 from . import schemas, service
-from core.security import validar_passaporte, empresa_do_usuario
+from core.security import validar_passaporte, empresa_do_usuario, exigir_cargos
 from modules.fiscal.schemas import XmlImportarRequest
 
 router = APIRouter(dependencies=[Depends(validar_passaporte)])
@@ -54,7 +54,8 @@ def atualizar_ordem_servico(empresa_id: UUID, os_id: UUID, os: schemas.OSUpdate,
 def deletar_ordem_servico(
     empresa_id: UUID, 
     os_id: UUID, 
-    motivo_exclusao: str = Query(..., description="Motivo obrigatório para a auditoria")
+    motivo_exclusao: str = Query(..., description="Motivo obrigatório para a auditoria"),
+    usuario: dict = Depends(exigir_cargos("DONO", "FINANCEIRO", "ATENDENTE", "master")),
 ):
     return service.deletar_os(str(os_id), str(empresa_id), motivo_exclusao)
 
@@ -64,7 +65,7 @@ def adicionar_item_os(empresa_id: UUID, os_id: UUID, item: schemas.OSItemCreate,
     return service.adicionar_item(str(os_id), str(empresa_id), item, usuario)
 
 @router.post("/{empresa_id}/{os_id}/itens/lote")
-def adicionar_itens_lote_os(empresa_id: UUID, os_id: UUID, itens: List[schemas.OSItemCreate], usuario: dict = Depends(validar_passaporte)):
+def adicionar_itens_lote_os(empresa_id: UUID, os_id: UUID, itens: List[schemas.OSItemCreate] = Body(..., max_length=100), usuario: dict = Depends(validar_passaporte)):
     return service.adicionar_itens_lote(str(os_id), str(empresa_id), itens, usuario)
 
 @router.put("/{empresa_id}/{os_id}/itens/{item_id}")

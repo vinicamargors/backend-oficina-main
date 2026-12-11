@@ -40,8 +40,10 @@ def _verificar_plano_e_cota(empresa_id: str, usuario: Optional[dict], qtd_novas:
         return
     try:
         ass, limites = obter_contexto_limites(empresa_id)
+    except HTTPException:
+        raise
     except Exception:
-        return
+        raise HTTPException(status_code=503, detail="Serviço de assinaturas indisponível no momento.")
 
     recursos = limites.get("recursos") or {}
     nome_plano = (ass.get("_plano") or {}).get("nome") or ass.get("plano") or "atual"
@@ -60,7 +62,7 @@ def _verificar_plano_e_cota(empresa_id: str, usuario: Optional[dict], qtd_novas:
         supabase.table("notas_fiscais")
         .select("id")
         .eq("empresa_id", empresa_id)
-        .eq("status", "AUTORIZADA")
+        .in_("status", ["PROCESSANDO", "AUTORIZADA"])
         .gte("created_at", inicio_mes)
         .execute()
         .data

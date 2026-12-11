@@ -16,12 +16,13 @@ def normalizar_placa(placa: str) -> str:
 http_client = httpx.AsyncClient(timeout=5.0)
 
 async def consultar_placa_externa(placa: str):
+    placa_limpa = normalizar_placa(placa)
     token = os.getenv("WDAPIPLACAS_TOKEN")
     if not token:
         raise HTTPException(status_code=500, detail="Token da API de placas não configurado no .env")
 
     try:
-        r = await http_client.get(f"https://wdapi2.com.br/consulta/{placa}/{token}")
+        r = await http_client.get(f"https://wdapi2.com.br/consulta/{placa_limpa}/{token}")
         if r.status_code == 200:
             dados = r.json()
             return {

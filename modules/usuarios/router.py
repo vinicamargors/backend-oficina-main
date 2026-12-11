@@ -37,13 +37,13 @@ def post_usuario(empresa_id: UUID, usuario: schemas.UsuarioCreate, logado: dict 
 @router.put("/{empresa_id}/{usuario_id}", response_model=schemas.UsuarioResponse)
 def put_usuario(empresa_id: UUID, usuario_id: UUID, usuario: schemas.UsuarioUpdate, logado: dict = Depends(exigir_cargos("DONO", "master"))):
     _bloquear_promocao_master(logado, usuario.cargo)
-    return service.atualizar_usuario(str(usuario_id), str(empresa_id), usuario)
+    return service.atualizar_usuario(str(usuario_id), str(empresa_id), usuario, cargo_chamador=logado.get("cargo"))
 
-@router.delete("/{empresa_id}/{usuario_id}", dependencies=[Depends(exigir_cargos("DONO", "master"))])
-def delete_usuario(empresa_id: UUID, usuario_id: UUID):
-    return service.desativar_usuario(str(usuario_id), str(empresa_id))
+@router.delete("/{empresa_id}/{usuario_id}")
+def delete_usuario(empresa_id: UUID, usuario_id: UUID, logado: dict = Depends(exigir_cargos("DONO", "master"))):
+    return service.desativar_usuario(str(usuario_id), str(empresa_id), cargo_chamador=logado.get("cargo"))
 
-@router.patch("/{empresa_id}/{usuario_id}/reativar", dependencies=[Depends(exigir_cargos("DONO", "master"))])
-def patch_reativar_usuario(empresa_id: UUID, usuario_id: UUID):
-    return service.reativar_usuario(str(usuario_id), str(empresa_id))
+@router.patch("/{empresa_id}/{usuario_id}/reativar")
+def patch_reativar_usuario(empresa_id: UUID, usuario_id: UUID, logado: dict = Depends(exigir_cargos("DONO", "master"))):
+    return service.reativar_usuario(str(usuario_id), str(empresa_id), cargo_chamador=logado.get("cargo"))
 

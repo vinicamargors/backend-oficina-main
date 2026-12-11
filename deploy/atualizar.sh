@@ -12,11 +12,20 @@ tmp="$(mktemp /etc/autotec/.api.env.XXXXXX)"
   --query 'data."secret-bundle-content".content' --raw-output | base64 -d > "$tmp"
 mv "$tmp" /etc/autotec/api.env
 
+# 1b) Separa segredos por container (menor privilegio)
+grep -E '^(TUNNEL_TOKEN)=' /etc/autotec/api.env > /etc/autotec/cloudflared.env || true
+grep -Ev '^(TUNNEL_TOKEN|BACKUP_DB_URL|BACKUP_BUCKET|GIT_READ_TOKEN|GHCR_READ_TOKEN)=' /etc/autotec/api.env > /etc/autotec/api-runtime.env || true
+
 # shellcheck disable=SC1091
 set -a; source /etc/autotec/api.env; set +a
 
-# 2) compose e este script vêm do repositório. GIT_READ_TOKEN (só leitura) é opcional: repositório público dispensa.
-ORIGEM="https://${GIT_READ_TOKEN:+x-access-token:${GIT_READ_TOKEN}@}${REPO_URL}"
+# 2) compose e este script vêm do repositório. GIT_READ_TOKEN (só leitura) é opcional e nunca vai para URL/.git/config.
+ORIGEM="https://${REPO_URL}"
+askpass="$(mktemp /tmp/.git-askpass.XXXXXX)"
+trap 'rm -f "$askpass"' EXIT
+chmod 700 "$askpass"
+printf '#!/bin/sh\necho "${GIT_READ_TOKEN:-}"\n' > "$askpass"
+export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0
 if [ ! -d /opt/autotec/.git ]; then
   git clone --branch "$GIT_BRANCH" "$ORIGEM" /opt/autotec
 fi

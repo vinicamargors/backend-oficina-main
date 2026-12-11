@@ -26,7 +26,7 @@ class FiscalConfigUpdate(BaseModel):
 
 
 class ContadorOnboardingSubmit(FiscalConfigUpdate):
-    certificado_pfx_base64: Optional[str] = None
+    certificado_pfx_base64: Optional[str] = Field(None, max_length=2_000_000)
     certificado_senha: Optional[str] = Field(None, max_length=120)
 
 
@@ -92,5 +92,5 @@ class XmlImportarRequest(BaseModel):
     fornecedor_nome: str
     data_emissao: str
     valor_total: float = 0.0
-    xml_conteudo: Optional[str] = None
-    itens: list[XmlItemConfirmacao]
+    xml_conteudo: Optional[str] = Field(None, max_length=2_000_000)
+    itens: list[XmlItemConfirmacao] = Field(..., max_length=500)

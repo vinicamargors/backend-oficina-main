@@ -49,13 +49,31 @@ def normalizar_nome(nome: str) -> str:
 # ==========================================
 # 2. IDENTIFICAÇÃO (A Catraca do Sistema)
 # ==========================================
+def _exigir_empresa_ativa(empresa_id: str) -> None:
+    empresa = supabase.table("empresas").select("ativo").eq("id", str(empresa_id)).execute().data
+    if not empresa or not empresa[0].get("ativo"):
+        raise HTTPException(status_code=403, detail="Empresa inativa ou suspensa.")
+
+
+def _exigir_recurso_bot(empresa_id: str, chave: str) -> None:
+    from core.assinaturas import _exigir_assinatura_ativa, obter_contexto_limites
+    ass, limites = obter_contexto_limites(str(empresa_id))
+    _exigir_assinatura_ativa(ass)
+    if not (limites.get("recursos") or {}).get(chave, False):
+        raise HTTPException(status_code=403, detail=f"Recurso '{chave}' não disponível no plano atual.")
+
+
 def identificar_mecanico(telefone: str):
     """Verifica se o número do WhatsApp é funcionário ativo e devolve as credenciais pro Typebot"""
     tel_limpo = limpar_telefone(telefone)
+    if not tel_limpo:
+        raise HTTPException(status_code=403, detail="Telefone não autorizado ou inativo.")
     usuario = supabase.table("usuarios").select("id, empresa_id, nome").eq("telefone", tel_limpo).eq("ativo", True).execute().data
     if not usuario:
         raise HTTPException(status_code=403, detail="Telefone não autorizado ou inativo.")
 
+    _exigir_empresa_ativa(usuario[0]["empresa_id"])
+    _exigir_recurso_bot(usuario[0]["empresa_id"], "bot_whatsapp")
     return {
         "mecanico_id": usuario[0]["id"],
         "empresa_id": usuario[0]["empresa_id"],
@@ -66,6 +84,7 @@ def identificar_mecanico(telefone: str):
 # 3. MOTORES DE BUSCA IMPLACÁVEL
 # ==========================================
 def buscar_cliente_veiculo_cruzado(empresa_id: str, termo_busca: str):
+    _exigir_empresa_ativa(empresa_id)
     clientes_data = supabase.table("clientes").select("id, nome, veiculos(id, placa, modelo, marca)").eq("empresa_id", empresa_id).execute().data
     palavras = [p.lower() for p in termo_busca.split() if len(p) > 2]
 
@@ -100,11 +119,13 @@ def buscar_cliente_veiculo_cruzado(empresa_id: str, termo_busca: str):
     return sorted(ranking, key=lambda x: x["score"], reverse=True)[:3]
 
 def buscar_historico_os_por_veiculo(empresa_id: str, veiculo_id: str):
+    _exigir_empresa_ativa(empresa_id)
     return supabase.table("ordens_servico").select(
         "id, status, total_geral, data_abertura, veiculos(placa, modelo), clientes(nome)"
     ).eq("empresa_id", empresa_id).eq("veiculo_id", veiculo_id).order("data_abertura", desc=True).execute().data
 
 def buscar_os_ativa_por_placa_cliente(empresa_id: str, termo_busca: str):
+    _exigir_empresa_ativa(empresa_id)
     os_ativas = supabase.table("ordens_servico").select(
         "id, status, total_geral, veiculos(placa, modelo), clientes(nome)"
     ).eq("empresa_id", empresa_id).in_("status", ["ORCAMENTO", "EXECUCAO", "AGUARDANDO_PECA"]).execute().data
@@ -132,6 +153,7 @@ def buscar_os_ativa_por_placa_cliente(empresa_id: str, termo_busca: str):
 # 4. ABERTURA DE ORDEM DE SERVIÇO
 # ==========================================
 def abrir_os(req: schemas.CriarOSRequest):
+    _exigir_empresa_ativa(req.empresa_id)
     garantir_da_empresa("clientes", req.cliente_id, req.empresa_id, "Cliente")
     garantir_da_empresa("veiculos", req.veiculo_id, req.empresa_id, "Veículo")
     garantir_da_empresa("usuarios", req.mecanico_id, req.empresa_id, "Mecânico")
@@ -149,8 +171,10 @@ def abrir_os(req: schemas.CriarOSRequest):
     return {"os_id": nova_os["id"]}
 
 async def executar_cadastro_rapido(req: schemas.CadastroRapidoRequest):
+    _exigir_empresa_ativa(req.empresa_id)
     garantir_da_empresa("usuarios", req.mecanico_id, req.empresa_id, "Mecânico")
-    placa_limpa = req.placa.upper().replace("-", "").replace(" ", "")
+    from modules.veiculos.service import normalizar_placa
+    placa_limpa = normalizar_placa(req.placa)
 
     # Idempotência: se o veículo já existir na empresa, reaproveita o cadastro
     veiculo_existente = supabase.table("veiculos").select("id, cliente_id, modelo").eq("placa", placa_limpa).eq("empresa_id", req.empresa_id).execute().data
@@ -198,6 +222,7 @@ def atualizar_dados_os(req: schemas.AtualizarOSRequest):
     os_res = supabase.table("ordens_servico").select("empresa_id").eq("id", req.os_id).execute().data
     if not os_res:
         raise HTTPException(status_code=404, detail="Ordem de Serviço não encontrada.")
+    _exigir_empresa_ativa(os_res[0]["empresa_id"])
 
     atualizar_os(
         os_id=req.os_id,
@@ -210,15 +235,32 @@ def atualizar_dados_os(req: schemas.AtualizarOSRequest):
 # 5. O DESTRUIDOR DE FRICÇÃO (Áudio In-Memory direto pro Gemini)
 # ==========================================
 async def processar_e_injetar_audio(req: schemas.ProcessarAudioRequest):
+    _exigir_empresa_ativa(req.empresa_id)
+    _exigir_recurso_bot(req.empresa_id, "ia_audio")
     garantir_da_empresa("ordens_servico", req.os_id, req.empresa_id, "Ordem de Serviço")
     validar_url_audio(req.url_audio)
+    max_audio_bytes = 16 * 1024 * 1024
     try:
-        resp = await http_client.get(req.url_audio)  # sem seguir redirecionamento: não escapa da lista
-        resp.raise_for_status()
+        async with http_client.stream("GET", req.url_audio) as resp:  # sem seguir redirecionamento: não escapa da lista
+            resp.raise_for_status()
+            ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if ctype and not (ctype.startswith("audio/") or ctype in ("application/ogg", "video/ogg", "application/octet-stream")):
+                raise HTTPException(status_code=400, detail="Tipo de arquivo de áudio inválido.")
+            cl = resp.headers.get("content-length")
+            if cl and cl.isdigit() and int(cl) > max_audio_bytes:
+                raise HTTPException(status_code=413, detail="Áudio excede o limite máximo de 16 MB.")
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes():
+                buf.extend(chunk)
+                if len(buf) > max_audio_bytes:
+                    raise HTTPException(status_code=413, detail="Áudio excede o limite máximo de 16 MB.")
+            audio_bytes = bytes(buf)
+    except HTTPException:
+        raise
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="Não foi possível baixar o áudio.")
 
-    audio_part = types.Part.from_bytes(data=resp.content, mime_type="audio/ogg")
+    audio_part = types.Part.from_bytes(data=audio_bytes, mime_type="audio/ogg")
     prompt = """
     Você é um gerente de oficina mecânica. Escute o áudio relatado pelo mecânico e organize os itens para a Ordem de Serviço.
     1. VINCULAÇÃO DE MÃO DE OBRA: Nunca deixe o nome apenas como "Mão de obra". Amarre ao serviço. (Ex: "Mão de obra - Troca de filtro")

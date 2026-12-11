@@ -3,7 +3,7 @@ from typing import Literal, Optional
 from uuid import UUID
 from . import kardex, schemas, service
 from modules.fiscal.schemas import XmlImportarRequest
-from core.security import validar_passaporte, empresa_do_usuario
+from core.security import validar_passaporte, empresa_do_usuario, ler_upload_limitado
 
 router = APIRouter(dependencies=[Depends(validar_passaporte)])
 
@@ -41,7 +41,7 @@ def get_resumo_estoque(empresa_id: UUID, categoria: Optional[str] = None):
 
 @router.post("/{empresa_id}/xml/preview")
 async def post_xml_preview(empresa_id: UUID, arquivo: UploadFile = File(...)):
-    conteudo = await arquivo.read()
+    conteudo = await ler_upload_limitado(arquivo, 5 * 1024 * 1024)
     return kardex.preview_xml_estoque(str(empresa_id), conteudo)
 
 @router.post("/{empresa_id}/xml/importar")

@@ -15,6 +15,7 @@ class EmitentePayload:
     regime_tributario: int
     endereco: dict
     serie_nfe: int = 1
+    empresa_id: Optional[str] = None
 
 
 @dataclass

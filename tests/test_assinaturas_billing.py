@@ -390,8 +390,9 @@ def test_stripe_provider_checkout_e_webhook_hmac(monkeypatch):
     assert chamadas[3][1] == "/payment_intents/pi_sub_1"
     assert chamadas[3][2]["metadata[subscription_id]"] == "sub_stripe_1"
 
+    import time
     corpo = b'{"type":"invoice.paid","data":{"object":{"id":"in_1","subscription":"sub_1","amount_paid":12999,"parent":{"subscription_details":{"metadata":{"empresa_id":"emp_1"}}}}}}'
-    ts = "1700000000"
+    ts = str(int(time.time()))
     v1 = hmac.new(b"whsec_segredo_teste", f"{ts}.".encode() + corpo, hashlib.sha256).hexdigest()
     prov.validar_webhook({"Stripe-Signature": f"t={ts},v1={v1}"}, corpo)
 

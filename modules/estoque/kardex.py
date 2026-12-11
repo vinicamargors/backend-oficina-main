@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from postgrest.exceptions import APIError
 
 from core.database import supabase
+from core.estoque_rpc import devolver_estoque
 from core.security import garantir_da_empresa
 from modules.estoque.schemas import normalizar_categoria
 from modules.fiscal.schemas import XmlImportarRequest
@@ -133,7 +134,8 @@ def importar_xml(
     os_id: Optional[str] = None,
 ) -> dict[str, Any]:
     if os_id:
-        garantir_da_empresa("ordens_servico", os_id, empresa_id, "OS")
+        from modules.os.service import _garantir_os_editavel
+        _garantir_os_editavel(os_id, empresa_id)
 
     selecionados = [it for it in req.itens if it.selecionado]
     if not selecionados:
@@ -182,7 +184,7 @@ def importar_xml(
         if est_id:
             est_rows = (
                 supabase.table("estoque")
-                .select("id, quantidade")
+                .select("id")
                 .eq("id", est_id)
                 .eq("empresa_id", empresa_id)
                 .limit(1)
@@ -192,11 +194,8 @@ def importar_xml(
             )
             if not est_rows:
                 raise HTTPException(status_code=404, detail=f"Peça vinculada '{it.nome}' não encontrada no estoque.")
-            qtd_atual = int(est_rows[0].get("quantidade") or 0)
-            nova_qtd = qtd_atual if os_id else qtd_atual + int(it.quantidade)
             supabase.table("estoque").update(
                 {
-                    "quantidade": nova_qtd,
                     "custo": round(float(it.custo_unitario), 2),
                     "venda": round(float(it.venda_unitario), 2),
                     "ncm": it.ncm,
@@ -209,6 +208,8 @@ def importar_xml(
                     "ultima_nota_entrada_id": nota_id,
                 }
             ).eq("id", est_id).eq("empresa_id", empresa_id).execute()
+            if not os_id and int(it.quantidade) > 0:
+                devolver_estoque(est_id, empresa_id, int(it.quantidade))
         else:
             min_alerta = 0 if os_id else (it.minimo_alerta if it.minimo_alerta is not None else 5)
             qtd_inicial = 0 if os_id else int(it.quantidade)

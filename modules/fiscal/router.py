@@ -5,7 +5,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 
-from core.security import exigir_cargos, validar_passaporte
+from core.security import exigir_cargos, ler_body_limitado, ler_upload_limitado, validar_passaporte
+from core.assinaturas import exigir_recurso
 from . import config_service, emissao_service, schemas
 
 config_router = APIRouter()
@@ -17,7 +18,7 @@ def get_fiscal_config(empresa_id: UUID):
     return config_service.obter_config_fiscal(str(empresa_id))
 
 
-@config_router.put("/{empresa_id}", dependencies=[Depends(exigir_cargos("DONO", "master"))])
+@config_router.put("/{empresa_id}", dependencies=[Depends(exigir_cargos("DONO", "master")), Depends(exigir_recurso("emissao_nfe"))])
 def put_fiscal_config(
     empresa_id: UUID,
     dados: schemas.FiscalConfigUpdate,
@@ -26,17 +27,17 @@ def put_fiscal_config(
     return config_service.atualizar_config_fiscal(str(empresa_id), dados, usuario)
 
 
-@config_router.post("/{empresa_id}/certificado", dependencies=[Depends(exigir_cargos("DONO", "master"))])
+@config_router.post("/{empresa_id}/certificado", dependencies=[Depends(exigir_cargos("DONO", "master")), Depends(exigir_recurso("emissao_nfe"))])
 async def post_certificado_a1(
     empresa_id: UUID,
     arquivo: UploadFile = File(...),
     senha: str = Form(""),
 ):
-    pfx_bytes = await arquivo.read()
+    pfx_bytes = await ler_upload_limitado(arquivo, 2 * 1024 * 1024)
     return config_service.enviar_certificado_a1(str(empresa_id), pfx_bytes, senha)
 
 
-@config_router.post("/{empresa_id}/link-contador", dependencies=[Depends(exigir_cargos("DONO", "master"))])
+@config_router.post("/{empresa_id}/link-contador", dependencies=[Depends(exigir_cargos("DONO", "master")), Depends(exigir_recurso("emissao_nfe"))])
 def post_link_contador(empresa_id: UUID):
     return config_service.gerar_link_contador(str(empresa_id))
 
@@ -66,7 +67,7 @@ def get_notas_fiscais(
     return emissao_service.listar_notas_fiscais(str(empresa_id), tipo, status, mes, busca, skip, limit)
 
 
-@notas_router.get("/{empresa_id}/os/{os_id}", dependencies=[Depends(validar_passaporte)])
+@notas_router.get("/{empresa_id}/os/{os_id}", dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "ATENDENTE", "master"))])
 def get_precheck_os(empresa_id: UUID, os_id: UUID, usuario: dict = Depends(validar_passaporte)):
     return emissao_service.precheck_emissao_os(str(empresa_id), str(os_id), usuario)
 
@@ -132,6 +133,13 @@ def post_cancelar_nota(
 
 @notas_router.post("/webhook/corvo")
 async def post_webhook_corvo(request: Request):
-    raw_body = await request.body()
-    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    return emissao_service.processar_webhook_corvo(dict(request.headers), raw_body, payload)
+    raw_body = await ler_body_limitado(request, 1_048_576)
+    headers = dict(request.headers)
+    prov = emissao_service.obter_provedor_fiscal()
+    if hasattr(prov, "validar_webhook") and prov.nome != "mock":
+        prov.validar_webhook(headers, raw_body)
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Payload JSON inválido.")
+    return emissao_service.processar_webhook_corvo(headers, raw_body, payload)

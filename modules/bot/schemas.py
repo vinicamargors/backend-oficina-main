@@ -35,8 +35,8 @@ class ProcessarAudioRequest(BaseModel):
 class ItemOS(BaseModel):
     nome_item: str = Field(description="Nome limpo do serviço ou peça")
     tipo: Literal['PECA', 'MAO_OBRA', 'TERCEIRIZADO'] = Field(description="Classifique como PECA, MAO_OBRA ou TERCEIRIZADO")
-    quantidade: int = Field(description="Quantidade numérica")
-    venda_unitario: float = Field(description="Valor unitário em float")
+    quantidade: int = Field(..., gt=0, description="Quantidade numérica")
+    venda_unitario: float = Field(..., ge=0, description="Valor unitário em float")
 
 class ExtracaoOS(BaseModel):
     itens: List[ItemOS] = Field(description="Itens extraídos do áudio")

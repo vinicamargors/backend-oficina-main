@@ -1,4 +1,5 @@
-from pydantic import BaseModel, EmailStr, Field
+import re
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Optional, Literal
 from uuid import UUID
 from datetime import datetime
@@ -32,7 +33,16 @@ class ConfigUpdate(BaseModel):
     nome_exibicao: Optional[str] = Field(None, max_length=150)
     cor_primaria: Optional[str] = Field(None, max_length=20)
     cor_secundaria: Optional[str] = Field(None, max_length=20)
-    logo_b64: Optional[str] = None
+    logo_b64: Optional[str] = Field(None, max_length=250_000)
+
+    @field_validator("logo_b64")
+    @classmethod
+    def validar_logo_b64(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or v == "":
+            return v
+        if not re.match(r"^data:image/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$", v):
+            raise ValueError("logo_b64 deve ser uma imagem base64 válida (png, jpeg ou webp).")
+        return v
     inscricao_estadual: Optional[str] = Field(None, max_length=50)
     whatsapp: Optional[str] = Field(None, max_length=30)
     chave_pix: Optional[str] = Field(None, max_length=100)

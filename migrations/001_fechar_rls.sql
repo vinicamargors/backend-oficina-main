@@ -5,11 +5,21 @@
 -- 1. Helpers SECURITY DEFINER (evitam a recursão de policy em usuarios)
 CREATE OR REPLACE FUNCTION public.minha_empresa() RETURNS uuid
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
-  AS $$ SELECT empresa_id FROM public.usuarios WHERE id = auth.uid() AND ativo $$;
+  AS $$
+    SELECT u.empresa_id
+      FROM public.usuarios u
+      JOIN public.empresas e ON e.id = u.empresa_id
+     WHERE u.id = auth.uid() AND u.ativo AND e.ativo
+  $$;
 
 CREATE OR REPLACE FUNCTION public.meu_cargo() RETURNS text
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
-  AS $$ SELECT cargo::text FROM public.usuarios WHERE id = auth.uid() AND ativo $$;
+  AS $$
+    SELECT u.cargo::text
+      FROM public.usuarios u
+      JOIN public.empresas e ON e.id = u.empresa_id
+     WHERE u.id = auth.uid() AND u.ativo AND e.ativo
+  $$;
 
 REVOKE EXECUTE ON FUNCTION public.minha_empresa(), public.meu_cargo() FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.minha_empresa(), public.meu_cargo() TO authenticated;
@@ -31,8 +41,7 @@ ALTER TABLE public.configuracoes_empresa ENABLE ROW LEVEL SECURITY;
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['clientes','veiculos','ordens_servico','os_itens','estoque',
-                           'escalas_folgas','pontos_eletronicos','configuracoes_empresa','audit_logs'] LOOP
+  FOREACH t IN ARRAY ARRAY['clientes','veiculos','ordens_servico','os_itens','estoque'] LOOP
     EXECUTE format($p$
       CREATE POLICY tenant_all ON public.%I FOR ALL TO authenticated
         USING (empresa_id = public.minha_empresa() OR public.meu_cargo() = 'master')
@@ -41,14 +50,16 @@ BEGIN
   END LOOP;
 END $$;
 
+REVOKE ALL ON public.audit_logs, public.configuracoes_empresa, public.pontos_eletronicos, public.escalas_folgas FROM anon, authenticated;
+
 -- 5. Financeiro: só DONO / FINANCEIRO / master
 CREATE POLICY tenant_financeiro ON public.transacoes_financeiras FOR ALL TO authenticated
   USING ((empresa_id = public.minha_empresa() AND public.meu_cargo() IN ('DONO','FINANCEIRO')) OR public.meu_cargo() = 'master')
   WITH CHECK ((empresa_id = public.minha_empresa() AND public.meu_cargo() IN ('DONO','FINANCEIRO')) OR public.meu_cargo() = 'master');
 
--- 6. Avaliações: leitura pela empresa; insert público removido (passa pelo backend)
+-- 6. Avaliações: leitura pela empresa (exceto mecânico); insert público removido (passa pelo backend)
 CREATE POLICY tenant_select ON public.avaliacoes_os FOR SELECT TO authenticated
-  USING (empresa_id = public.minha_empresa() OR public.meu_cargo() = 'master');
+  USING ((empresa_id = public.minha_empresa() AND public.meu_cargo() IN ('DONO','FINANCEIRO','ATENDENTE')) OR public.meu_cargo() = 'master');
 
 -- 7. Empresas
 CREATE POLICY empresa_select ON public.empresas FOR SELECT TO authenticated

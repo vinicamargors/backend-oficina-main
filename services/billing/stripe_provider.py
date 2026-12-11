@@ -6,6 +6,7 @@ import hmac
 import logging
 import os
 import re
+import time
 from typing import Any, Mapping, Optional
 
 import httpx
@@ -348,10 +349,18 @@ class StripeProvider(BillingProvider):
             "redirect_url": redirect_raw.get("url") if isinstance(redirect_raw, dict) else None,
         }
 
+    @staticmethod
+    def _validar_id(valor: str, padrao: str, nome: str) -> str:
+        v = str(valor or "").strip()
+        if not re.fullmatch(padrao, v):
+            raise HTTPException(status_code=400, detail=f"{nome} inválido.")
+        return v
+
     def confirmar_payment_intent(self, payment_intent_id: str, confirmation_token: str) -> dict[str, Any]:
+        pid = self._validar_id(payment_intent_id, r"pi_[A-Za-z0-9_]+", "payment_intent_id")
         pi = self._request(
             "POST",
-            f"/payment_intents/{payment_intent_id}/confirm",
+            f"/payment_intents/{pid}/confirm",
             data={
                 "confirmation_token": confirmation_token,
                 "return_url": self.return_url,
@@ -361,17 +370,18 @@ class StripeProvider(BillingProvider):
         return self._formatar_payment_intent(pi)
 
     def consultar_sessao_checkout(self, session_ou_pi_id: str) -> dict[str, Any]:
-        if str(session_ou_pi_id).startswith("pi_"):
+        sid = self._validar_id(session_ou_pi_id, r"(?:pi|cs)_[A-Za-z0-9_]+", "session_id")
+        if sid.startswith("pi_"):
             pi = self._request(
                 "GET",
-                f"/payment_intents/{session_ou_pi_id}",
+                f"/payment_intents/{sid}",
                 params={"expand[]": "latest_charge"},
             )
             return self._formatar_payment_intent(pi)
 
         sess = self._request(
             "GET",
-            f"/checkout/sessions/{session_ou_pi_id}",
+            f"/checkout/sessions/{sid}",
             params={"expand[]": ["payment_intent", "subscription"]},
         )
         pi = sess.get("payment_intent")
@@ -458,6 +468,12 @@ class StripeProvider(BillingProvider):
         v1_list = partes.get("v1") or []
         if not ts_list or not v1_list:
             raise HTTPException(status_code=401, detail="Assinatura Stripe inválida.")
+        try:
+            ts_int = int(ts_list[0])
+        except ValueError:
+            raise HTTPException(status_code=401, detail="Timestamp da assinatura Stripe inválido.")
+        if abs(int(time.time()) - ts_int) > 300:
+            raise HTTPException(status_code=401, detail="Assinatura do webhook Stripe expirada.")
 
         assinado = f"{ts_list[0]}.".encode("utf-8") + raw_body
         esperado = hmac.new(self.webhook_secret.encode("utf-8"), assinado, hashlib.sha256).hexdigest()
@@ -499,7 +515,7 @@ class StripeProvider(BillingProvider):
         elif tipo in ("invoice.paid", "invoice.payment_succeeded"):
             event_type = "PAYMENT_CONFIRMED"
             valor_cents = obj.get("amount_paid")
-            payment_id = obj.get("id")
+            payment_id = obj.get("payment_intent") or obj.get("id")
         elif tipo in ("invoice.payment_failed", "checkout.session.async_payment_failed"):
             event_type = "PAYMENT_OVERDUE"
             valor_cents = obj.get("amount_due") or obj.get("amount_total")

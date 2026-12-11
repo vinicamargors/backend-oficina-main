@@ -39,8 +39,9 @@ def _resolver_municipio(cidade_ibge: Optional[str], cep: Optional[str] = None) -
                 if r.status_code == 200:
                     d = r.json()
                     if not d.get("erro") and d.get("localidade"):
+                        ibge_viacep = _limpar_digitos(str(d.get("ibge") or ""))
                         res = (str(d["localidade"]), str(d.get("uf") or "").upper()[:2])
-                        if ibge:
+                        if ibge and ibge_viacep and ibge_viacep == ibge:
                             _CACHE_MUNICIPIOS[ibge] = res
                         return res
         except Exception:
@@ -81,6 +82,8 @@ def _carregar_empresa_e_config(empresa_id: str) -> tuple[dict[str, Any], dict[st
     emp_rows = supabase.table("empresas").select("*").eq("id", empresa_id).limit(1).execute().data or []
     if not emp_rows:
         raise HTTPException(status_code=404, detail="Oficina não encontrada.")
+    if emp_rows[0].get("ativo") is False:
+        raise HTTPException(status_code=403, detail="Empresa inativa ou suspensa.")
     cfg_rows = (
         supabase.table("configuracoes_empresa")
         .select("*")
@@ -167,6 +170,7 @@ def _sincronizar_emitente_no_provedor(emp: dict[str, Any], cfg: dict[str, Any]) 
         inscricao_municipal=cfg.get("inscricao_municipal"),
         regime_tributario=int(cfg.get("regime_tributario") or 1),
         serie_nfe=int(cfg.get("serie_nfe") or 1),
+        empresa_id=str(emp["id"]),
         endereco={
             "zip_code": cep_atual,
             "street": cfg.get("logradouro") or "",
@@ -197,7 +201,7 @@ def atualizar_config_fiscal(
 ) -> dict[str, Any]:
     emp, cfg = _carregar_empresa_e_config(empresa_id)
     campos = dados.model_dump(exclude_unset=True, mode="json")
-    if usuario and usuario.get("cargo") != "master":
+    if not usuario or usuario.get("cargo") != "master":
         campos.pop("fiscal_ambiente", None)
     if "cep" in campos and campos["cep"]:
         campos["cep"] = _limpar_digitos(campos["cep"])
@@ -270,7 +274,7 @@ def salvar_onboarding_contador(token: str, dados: ContadorOnboardingSubmit) -> d
     if not empresa_id:
         raise HTTPException(status_code=404, detail="Link do contador inválido ou expirado (validade de 7 dias).")
 
-    cfg_payload = FiscalConfigUpdate(**dados.model_dump(exclude={"certificado_pfx_base64", "certificado_senha"}, exclude_unset=True))
+    cfg_payload = FiscalConfigUpdate(**dados.model_dump(exclude={"certificado_pfx_base64", "certificado_senha", "fiscal_ambiente"}, exclude_unset=True))
     res = atualizar_config_fiscal(empresa_id, cfg_payload)
 
     if dados.certificado_pfx_base64:

@@ -42,10 +42,15 @@ def _num(valor: str, default: float = 0.0) -> float:
         return default
 
 
+MAX_XML_BYTES = 5 * 1024 * 1024
+
+
 def parse_xml_nfe(xml_bytes: bytes) -> dict[str, Any]:
     """Extrai cabeçalho e itens de um XML de NF-e de compra do fornecedor."""
     if not xml_bytes:
         raise HTTPException(status_code=400, detail="Arquivo XML vazio.")
+    if len(xml_bytes) > MAX_XML_BYTES:
+        raise HTTPException(status_code=413, detail="Arquivo XML excede o limite de 5 MB.")
 
     texto = xml_bytes.decode("utf-8", errors="replace").lstrip("\ufeff \t\r\n")
     if "<!DOCTYPE" in texto.upper() or "<!ENTITY" in texto.upper():

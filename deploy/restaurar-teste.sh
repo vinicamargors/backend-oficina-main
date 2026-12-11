@@ -39,7 +39,7 @@ tabelas="public.empresas public.usuarios public.clientes public.veiculos public.
 ruim=0
 for t in $tabelas; do
   restaurado="$(sql -Atc "select count(*) from $t")"
-  vivo="$(docker run --rm -e "PGURL=$BACKUP_DB_URL" postgres:17-alpine sh -c "psql \"\$PGURL\" -Atc 'select count(*) from $t'")"
+  vivo="$(PGURL="$BACKUP_DB_URL" docker run --rm -e PGURL postgres:17-alpine sh -c "psql \"\$PGURL\" -Atc 'select count(*) from $t'")"
   [ "$restaurado" = "$vivo" ] && marca=ok || { marca="DIFERENTE"; ruim=1; }
   printf '%-28s backup=%-8s vivo=%-8s %s\n' "$t" "$restaurado" "$vivo" "$marca"
 done

@@ -96,8 +96,11 @@ class AsaasProvider(BillingProvider):
                 detail="CPF ou CNPJ válido é obrigatório nos Dados da Oficina para gerar cobrança.",
             )
 
-        busca = self._request("GET", "/customers", params={"cpfCnpj": doc})
-        existentes = busca.get("data") or []
+        busca = self._request("GET", "/customers", params={"cpfCnpj": doc, "externalReference": cliente.empresa_id})
+        existentes = [
+            c for c in (busca.get("data") or [])
+            if str(c.get("externalReference") or "") == str(cliente.empresa_id)
+        ]
         if existentes:
             return existentes[0]["id"]
 

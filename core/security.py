@@ -1,3 +1,4 @@
+import hmac
 import logging
 import os
 import re
@@ -51,6 +52,11 @@ def validar_passaporte(request: Request, auth_user=Depends(validar_token)):
     usuario.pop("senha_hash", None)
     usuario["sub"] = auth_user.id  # retrocompatibilidade até ajuste de /me
 
+    if usuario.get("cargo") != "master":
+        empresa = supabase.table("empresas").select("ativo").eq("id", str(usuario.get("empresa_id"))).execute().data
+        if not empresa or not empresa[0].get("ativo"):
+            raise HTTPException(status_code=403, detail="Empresa inativa ou suspensa.")
+
     empresa_pedida = request.path_params.get("empresa_id") or request.query_params.get("empresa_id")
     if (
         empresa_pedida
@@ -83,5 +89,31 @@ def exigir_cargos(*cargos_permitidos: str):
 
 def validar_chave_bot(x_bot_key: str = Header(...)):
     bot_key = os.getenv("BOT_API_KEY")
-    if not bot_key or x_bot_key != bot_key:
+    if not bot_key or not hmac.compare_digest(x_bot_key, bot_key):
         raise HTTPException(status_code=403, detail="Acesso não autorizado ao módulo do Bot.")
+
+
+async def ler_body_limitado(request: Request, max_bytes: int = 1_048_576) -> bytes:
+    """Lê o corpo da requisição em chunks respeitando um limite máximo de bytes."""
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > max_bytes:
+        raise HTTPException(status_code=413, detail="Payload excede o tamanho máximo permitido.")
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(status_code=413, detail="Payload excede o tamanho máximo permitido.")
+    return bytes(buf)
+
+
+async def ler_upload_limitado(arquivo, max_bytes: int = 5 * 1024 * 1024) -> bytes:
+    """Lê UploadFile em chunks respeitando um limite máximo de bytes."""
+    buf = bytearray()
+    while True:
+        chunk = await arquivo.read(65536)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(status_code=413, detail="Arquivo excede o tamanho máximo permitido.")
+    return bytes(buf)
