@@ -79,9 +79,9 @@ def test_termo_hostil():
 @pytest.fixture
 def logado(monkeypatch):
     perfil = {"id": "u1", "cargo": "DONO", "empresa_id": EMP, "ativo": True}
-    q, q2 = _Q([perfil]), _Q([])
+    q, q_emp, q2 = _Q([perfil]), _Q([{"id": EMP, "ativo": True}]), _Q([])
     app.dependency_overrides[security.validar_token] = lambda: SimpleNamespace(id="u1")
-    monkeypatch.setattr(security.supabase, "table", lambda n: q if n == "usuarios" else q2)  # o mesmo cliente serve todos os módulos
+    monkeypatch.setattr(security.supabase, "table", lambda n: q if n == "usuarios" else (q_emp if n == "empresas" else q2))  # o mesmo cliente serve todos os módulos
     yield com_registro(TestClient(app)), q2
     app.dependency_overrides.clear()
 
