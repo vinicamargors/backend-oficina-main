@@ -28,6 +28,8 @@ class _Banco:
     def execute(self):
         if self.nome == "usuarios":
             return SimpleNamespace(data=[{"id": "u1", "cargo": "DONO", "empresa_id": EMP, "ativo": True, "nome": "Zé"}])
+        if self.nome == "empresas":
+            return SimpleNamespace(data=[{"id": EMP, "ativo": True}])
         return SimpleNamespace(data=[{**self.inserido[-1], "id": "44444444-4444-4444-4444-444444444444", "empresa_id": EMP}] if self.inserido else [])
 
 

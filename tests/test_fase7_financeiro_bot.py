@@ -167,7 +167,10 @@ class _Tabelas:
     def select(self, *_): return self
     def eq(self, *_): return self
     def insert(self, d): self.itens.append(d); return self
-    def execute(self): return SimpleNamespace(data=self.estoque if self.nome == "estoque" else [])
+    def execute(self):
+        if self.nome == "empresas":
+            return SimpleNamespace(data=[{"id": E, "ativo": True}])
+        return SimpleNamespace(data=self.estoque if self.nome == "estoque" else [])
 
 
 @pytest.mark.cenario("F7-B3", "processar-audio: domínio fora → 400 sem baixar; Gemini chamado com await no cliente async; match exato, sem match vai sem estoque_id")
@@ -175,9 +178,21 @@ def test_processar_audio(monkeypatch):
     monkeypatch.setenv("BOT_AUDIO_DOMAINS", "wa.net")
     baixados, chamadas_gemini, baixas = [], [], []
 
-    async def get(url):
-        baixados.append(url)
-        return SimpleNamespace(content=b"x", raise_for_status=lambda: None)
+    def stream(_method, url):
+        import contextlib
+
+        class _Resp:
+            headers = {"content-type": "audio/ogg"}
+            def raise_for_status(self): return None
+            async def aiter_bytes(self):
+                yield b"x"
+
+        @contextlib.asynccontextmanager
+        async def _cm():
+            baixados.append(url)
+            yield _Resp()
+
+        return _cm()
 
     async def gerar(**kw):
         chamadas_gemini.append(kw)
@@ -189,11 +204,12 @@ def test_processar_audio(monkeypatch):
     tabelas = _Tabelas([{"id": "est-oleo", "nome": "filtro de oleo", "custo": 20, "quantidade": 5},
                         {"id": "est-ar", "nome": "Filtro de ar", "custo": 9, "quantidade": 5}])
     monkeypatch.setattr(bot, "supabase", tabelas)
-    monkeypatch.setattr(bot, "http_client", SimpleNamespace(get=get))
+    monkeypatch.setattr(bot, "http_client", SimpleNamespace(stream=stream))
     monkeypatch.setattr(bot, "gemini_client", SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=gerar))))
     monkeypatch.setattr(bot, "baixar_estoque", lambda i, e, q: baixas.append((i, q)))
     monkeypatch.setattr(bot, "recalcular_totais_os", lambda _: None)
     monkeypatch.setattr(bot, "garantir_da_empresa", lambda *a, **k: None)  # T-010: a OS é da empresa (o isolamento tem teste próprio)
+    monkeypatch.setattr(bot, "_exigir_recurso_bot", lambda *a, **k: None)
 
     ruim = ProcessarAudioRequest(empresa_id=E, os_id="os1", url_audio="https://evil.com/a.ogg")
     with pytest.raises(HTTPException) as e:

@@ -18,12 +18,21 @@ E = "11111111-1111-1111-1111-111111111111"
 U = "33333333-3333-3333-3333-333333333333"
 
 
-class _Banco:
-    def table(self, _): return self
+class _Query:
+    def __init__(self, tabela): self._tabela = tabela
     def select(self, *_): return self
     def eq(self, *_): return self
+    def limit(self, *_): return self
     def execute(self):
+        if self._tabela == "assinaturas":
+            return SimpleNamespace(data=[{"plano": "pro", "status": "ATIVA"}])
+        if self._tabela == "planos":
+            return SimpleNamespace(data=[{"slug": "pro", "recursos": {"ponto_gps": True}}])
         return SimpleNamespace(data=[{"id": "u1", "cargo": "DONO", "empresa_id": E, "ativo": True}])
+
+
+class _Banco:
+    def table(self, nome): return _Query(nome)
 
 
 @pytest.fixture
