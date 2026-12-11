@@ -19,13 +19,16 @@ def obter_cliente_por_id(cliente_id: str, empresa_id: str):
     return response.data[0]
 
 def criar_novo_cliente(dados: ClienteCreate):
-    response = supabase.table("clientes").insert(dados.model_dump(mode='json')).execute()
+    payload = dados.model_dump(exclude_none=True, mode='json')
+    response = supabase.table("clientes").insert(payload).execute()
     if not response.data:
         raise HTTPException(status_code=400, detail="Falha ao registrar propriedade do cliente.")
     return response.data[0]
 
 def atualizar_cliente(cliente_id: str, empresa_id: str, dados: ClienteUpdate):
     campos_alterados = dados.model_dump(exclude_unset=True, mode='json')
+    if "indicador_ie" in campos_alterados and campos_alterados["indicador_ie"] is None:
+        campos_alterados.pop("indicador_ie")
     if not campos_alterados:
         return obter_cliente_por_id(cliente_id, empresa_id)
 

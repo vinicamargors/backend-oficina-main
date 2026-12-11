@@ -6,8 +6,9 @@ from core.paginacao import or_ilike, pagina
 from core.estoque_rpc import baixar_estoque, devolver_estoque
 from datetime import datetime, timezone, timedelta
 from core.tempo import agora_br
-from typing import List
+from typing import List, Optional
 from .schemas import OSCreate, OSUpdate, OSItemCreate, OSItemUpdate
+from .historico import ROTULO_STATUS, listar_historico, registrar_historico
 
 
 def listar_os(
@@ -108,7 +109,36 @@ def _sincronizar_km_veiculo(veiculo_id: str, empresa_id: str, km_novo: int):
     if veiculo_res and (not veiculo_res[0].get("km_atual") or km_novo > veiculo_res[0]["km_atual"]):
         supabase.table("veiculos").update({"km_atual": km_novo}).eq("id", str(veiculo_id)).eq("empresa_id", str(empresa_id)).execute()
 
-def criar_os(dados: OSCreate):
+def _registrar_kardex_os(
+    empresa_id: str,
+    estoque_id: str,
+    tipo: str,
+    quantidade: int,
+    os_id: str,
+    os_item_id: Optional[str] = None,
+    custo_unitario: Optional[float] = None,
+    usuario: Optional[dict] = None,
+    observacao: Optional[str] = None,
+) -> None:
+    try:
+        supabase.table("estoque_movimentacoes").insert(
+            {
+                "empresa_id": str(empresa_id),
+                "estoque_id": str(estoque_id),
+                "tipo": tipo,
+                "quantidade": quantidade,
+                "custo_unitario": custo_unitario,
+                "os_id": str(os_id),
+                "os_item_id": str(os_item_id) if os_item_id else None,
+                "usuario_id": str(usuario["id"]) if usuario and usuario.get("id") else None,
+                "observacao": observacao,
+            }
+        ).execute()
+    except Exception:
+        pass
+
+
+def criar_os(dados: OSCreate, usuario: Optional[dict] = None):
     empresa_id = str(dados.empresa_id)
     garantir_da_empresa("clientes", dados.cliente_id, empresa_id, "Cliente")
     garantir_da_empresa("veiculos", dados.veiculo_id, empresa_id, "Veículo")
@@ -129,9 +159,17 @@ def criar_os(dados: OSCreate):
     _sincronizar_km_veiculo(str(dados.veiculo_id), str(dados.empresa_id), dados.km_atual)
 
     response = supabase.table("ordens_servico").insert(dados.model_dump(mode='json')).execute()
-    return response.data[0]
+    criada = response.data[0]
+    registrar_historico(
+        empresa_id=empresa_id,
+        os_id=criada["id"],
+        tipo="OS_ABERTA",
+        descricao="Ordem de Serviço aberta.",
+        usuario=usuario,
+    )
+    return criada
 
-def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate):
+def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate, usuario: Optional[dict] = None):
     os_res = supabase.table("ordens_servico").select("*").eq("id", os_id).eq("empresa_id", empresa_id).execute().data
     if not os_res:
         raise HTTPException(status_code=404, detail="Ordem de Serviço não encontrada.")
@@ -140,6 +178,16 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate):
     campos = dados.model_dump(exclude_unset=True, mode='json')
     if not campos:
         return os_atual
+
+    status_atual = os_atual.get("status")
+    novo_status = campos.get("status")
+    if status_atual == "PAGO":
+        raise HTTPException(status_code=409, detail="Ordem de Serviço paga não pode ser alterada.")
+    if status_atual == "FINALIZADO" and novo_status and novo_status not in ("FINALIZADO", "PAGO"):
+        raise HTTPException(status_code=409, detail="Ordem de Serviço finalizada não pode ser reaberta.")
+    if usuario and usuario.get("cargo") == "MECANICO" and novo_status == "PAGO":
+        raise HTTPException(status_code=403, detail="Mecânico não tem permissão para marcar OS como paga.")
+
     garantir_da_empresa("usuarios", campos.get("mecanico_responsavel_id"), empresa_id, "Mecânico")
 
     if campos.get("km_atual"):
@@ -151,13 +199,59 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate):
         campos["pago_em"] = agora_br().isoformat()
 
     response = supabase.table("ordens_servico").update(campos).eq("id", os_id).eq("empresa_id", empresa_id).execute()
-    return response.data[0]
+    atualizada = response.data[0]
+
+    novo_status = campos.get("status")
+    if novo_status and novo_status != os_atual.get("status"):
+        ant = ROTULO_STATUS.get(os_atual.get("status") or "", os_atual.get("status") or "—")
+        nov = ROTULO_STATUS.get(novo_status, novo_status)
+        if novo_status == "PAGO":
+            registrar_historico(
+                empresa_id=empresa_id,
+                os_id=os_id,
+                tipo="PAGAMENTO_CONFIRMADO",
+                descricao=f"OS marcada como paga (de {ant} para {nov}).",
+                usuario=usuario,
+            )
+        else:
+            registrar_historico(
+                empresa_id=empresa_id,
+                os_id=os_id,
+                tipo="STATUS_ALTERADO",
+                descricao=f"Etapa alterada de {ant} para {nov}.",
+                usuario=usuario,
+            )
+
+    if "mecanico_responsavel_id" in campos and campos.get("mecanico_responsavel_id") != os_atual.get("mecanico_responsavel_id"):
+        mec_id = campos.get("mecanico_responsavel_id")
+        mec_nome = "Sem mecânico"
+        if mec_id:
+            u_rows = supabase.table("usuarios").select("nome").eq("id", str(mec_id)).limit(1).execute().data or []
+            mec_nome = u_rows[0]["nome"] if u_rows else "Mecânico"
+        registrar_historico(
+            empresa_id=empresa_id,
+            os_id=os_id,
+            tipo="MECANICO_ATRIBUIDO",
+            descricao=f"Mecânico responsável definido como {mec_nome}.",
+            usuario=usuario,
+        )
+
+    return atualizada
 
 def _garantir_os_da_empresa(os_id: str, empresa_id: str):
     garantir_da_empresa("ordens_servico", os_id, empresa_id, "Ordem de Serviço")
 
-def adicionar_item(os_id: str, empresa_id: str, item: OSItemCreate):
-    _garantir_os_da_empresa(os_id, empresa_id)
+
+def _garantir_os_editavel(os_id: str, empresa_id: str) -> None:
+    os_res = supabase.table("ordens_servico").select("id, status").eq("id", os_id).eq("empresa_id", empresa_id).execute().data
+    if not os_res:
+        raise HTTPException(status_code=404, detail="Ordem de Serviço não encontrada.")
+    if os_res[0].get("status") in ("FINALIZADO", "PAGO"):
+        raise HTTPException(status_code=409, detail="Ordem de Serviço finalizada ou paga não pode ser alterada ou excluída.")
+
+
+def adicionar_item(os_id: str, empresa_id: str, item: OSItemCreate, usuario: Optional[dict] = None):
+    _garantir_os_editavel(os_id, empresa_id)
     if item.estoque_id:
         baixar_estoque(str(item.estoque_id), empresa_id, item.quantidade)
 
@@ -170,13 +264,25 @@ def adicionar_item(os_id: str, empresa_id: str, item: OSItemCreate):
         if item.estoque_id:
             devolver_estoque(str(item.estoque_id), empresa_id, item.quantidade)
         raise
+    criado = response.data[0]
+    if item.estoque_id:
+        _registrar_kardex_os(
+            empresa_id, str(item.estoque_id), "SAIDA_OS", -int(item.quantidade), os_id, criado["id"], item.custo_unitario, usuario
+        )
+    registrar_historico(
+        empresa_id=empresa_id,
+        os_id=os_id,
+        tipo="ITEM_ADICIONADO",
+        descricao=f"Adicionou {item.quantidade}x {item.nome_item}.",
+        usuario=usuario,
+    )
     recalcular_totais_os(os_id)
-    return response.data[0]
+    return criado
 
-def adicionar_itens_lote(os_id: str, empresa_id: str, itens: List[OSItemCreate]):
+def adicionar_itens_lote(os_id: str, empresa_id: str, itens: List[OSItemCreate], usuario: Optional[dict] = None):
     if not itens:
         return []
-    _garantir_os_da_empresa(os_id, empresa_id)
+    _garantir_os_editavel(os_id, empresa_id)
     baixados, inseridos = [], []
     try:
         for item in itens:
@@ -192,18 +298,93 @@ def adicionar_itens_lote(os_id: str, empresa_id: str, itens: List[OSItemCreate])
         for item in baixados:
             devolver_estoque(str(item.estoque_id), empresa_id, item.quantidade)
         raise
+    for criado in response.data or []:
+        if criado.get("estoque_id"):
+            _registrar_kardex_os(
+                empresa_id,
+                str(criado["estoque_id"]),
+                "SAIDA_OS",
+                -int(criado["quantidade"]),
+                os_id,
+                criado["id"],
+                criado.get("custo_unitario"),
+                usuario,
+            )
+    nomes = ", ".join(f"{i.quantidade}x {i.nome_item}" for i in itens[:4])
+    if len(itens) > 4:
+        nomes += f" e mais {len(itens) - 4}"
+    registrar_historico(
+        empresa_id=empresa_id,
+        os_id=os_id,
+        tipo="ITEM_ADICIONADO",
+        descricao=f"Adicionou em lote: {nomes}.",
+        usuario=usuario,
+    )
     recalcular_totais_os(os_id)
     return response.data
 
-def atualizar_item(os_id: str, item_id: str, empresa_id: str, dados: OSItemUpdate):
+def _tratar_erro_rpc_item(exc: Exception) -> bool:
+    """Converte erros de negócio da RPC atômica em HTTPException. Retorna True se a RPC não existir."""
+    msg = str(exc)
+    if "PGRST202" in msg or "42883" in msg or "does not exist" in msg:
+        return True
+    if "OS_NAO_ENCONTRADA" in msg:
+        raise HTTPException(status_code=404, detail="Ordem de Serviço não encontrada.")
+    if "ITEM_NAO_ENCONTRADO" in msg:
+        raise HTTPException(status_code=404, detail="Item não encontrado.")
+    if "OS_BLOQUEADA" in msg:
+        raise HTTPException(status_code=409, detail="Ordem de Serviço finalizada ou paga não pode ser alterada.")
+    if "ESTOQUE_INSUFICIENTE" in msg:
+        raise HTTPException(status_code=400, detail="Estoque insuficiente para aumentar a quantidade deste item.")
+    raise exc
+
+
+def atualizar_item(os_id: str, item_id: str, empresa_id: str, dados: OSItemUpdate, usuario: Optional[dict] = None):
     # O dono do item é a OS: itens antigos do legado não têm empresa_id preenchido.
-    _garantir_os_da_empresa(os_id, empresa_id)
+    _garantir_os_editavel(os_id, empresa_id)
+    campos = dados.model_dump(exclude_unset=True, mode='json')
+    if hasattr(supabase, "rpc") and campos:
+        try:
+            rpc_res = supabase.rpc(
+                "atualizar_item_os_atomico",
+                {"p_os_id": os_id, "p_item_id": item_id, "p_empresa_id": empresa_id, "p_campos": campos},
+            ).execute()
+            if isinstance(rpc_res.data, dict) and rpc_res.data.get("item"):
+                info = rpc_res.data
+                item_novo = info["item"]
+                diff_qtd = int(info.get("diff_qtd") or 0)
+                if info.get("estoque_id") and diff_qtd != 0:
+                    tipo_mov = "SAIDA_OS" if diff_qtd > 0 else "ESTORNO_OS"
+                    _registrar_kardex_os(
+                        empresa_id,
+                        info["estoque_id"],
+                        tipo_mov,
+                        -diff_qtd,
+                        os_id,
+                        item_id,
+                        info.get("custo_unitario"),
+                        usuario,
+                    )
+                recalcular_totais_os(os_id)
+                registrar_historico(
+                    empresa_id=empresa_id,
+                    os_id=os_id,
+                    tipo="ITEM_EDITADO",
+                    descricao=f"Editou {item_novo.get('quantidade')}x {item_novo.get('nome_item') or 'item'}.",
+                    usuario=usuario,
+                )
+                return item_novo
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if not _tratar_erro_rpc_item(exc):
+                raise
+
     item_res = supabase.table("os_itens").select("*").eq("id", item_id).eq("os_id", os_id).execute().data
     if not item_res:
         raise HTTPException(status_code=404, detail="Item não encontrado.")
     item_atual = item_res[0]
 
-    campos = dados.model_dump(exclude_unset=True, mode='json')
     if not campos:
         return item_atual
 
@@ -211,15 +392,64 @@ def atualizar_item(os_id: str, item_id: str, empresa_id: str, dados: OSItemUpdat
         diff_qtd = campos["quantidade"] - item_atual["quantidade"]
         if diff_qtd > 0:
             baixar_estoque(item_atual["estoque_id"], empresa_id, diff_qtd)
+            _registrar_kardex_os(
+                empresa_id, item_atual["estoque_id"], "SAIDA_OS", -int(diff_qtd), os_id, item_id, item_atual.get("custo_unitario"), usuario
+            )
         elif diff_qtd < 0:
             devolver_estoque(item_atual["estoque_id"], empresa_id, -diff_qtd)
+            _registrar_kardex_os(
+                empresa_id, item_atual["estoque_id"], "ESTORNO_OS", int(-diff_qtd), os_id, item_id, item_atual.get("custo_unitario"), usuario
+            )
 
     response = supabase.table("os_itens").update(campos).eq("id", item_id).eq("os_id", os_id).execute()
     recalcular_totais_os(os_id)
+    nome_final = campos.get("nome_item") or item_atual.get("nome_item") or "item"
+    qtd_final = campos.get("quantidade") or item_atual.get("quantidade")
+    registrar_historico(
+        empresa_id=empresa_id,
+        os_id=os_id,
+        tipo="ITEM_EDITADO",
+        descricao=f"Editou {qtd_final}x {nome_final}.",
+        usuario=usuario,
+    )
     return response.data[0]
 
-def remover_item(os_id: str, item_id: str, empresa_id: str):
-    _garantir_os_da_empresa(os_id, empresa_id)
+def remover_item(os_id: str, item_id: str, empresa_id: str, usuario: Optional[dict] = None):
+    _garantir_os_editavel(os_id, empresa_id)
+    if hasattr(supabase, "rpc"):
+        try:
+            rpc_res = supabase.rpc(
+                "remover_item_os_atomico",
+                {"p_os_id": os_id, "p_item_id": item_id, "p_empresa_id": empresa_id},
+            ).execute()
+            if isinstance(rpc_res.data, dict) and rpc_res.data.get("id"):
+                item = rpc_res.data
+                if item.get("estoque_id") and int(item.get("quantidade") or 0) > 0:
+                    _registrar_kardex_os(
+                        empresa_id,
+                        item["estoque_id"],
+                        "ESTORNO_OS",
+                        int(item["quantidade"]),
+                        os_id,
+                        item_id,
+                        item.get("custo_unitario"),
+                        usuario,
+                    )
+                recalcular_totais_os(os_id)
+                registrar_historico(
+                    empresa_id=empresa_id,
+                    os_id=os_id,
+                    tipo="ITEM_REMOVIDO",
+                    descricao=f"Removeu {item.get('quantidade', 1)}x {item.get('nome_item', 'item')}.",
+                    usuario=usuario,
+                )
+                return {"status": "sucesso", "detail": "Item removido e estornado (se aplicável)."}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if not _tratar_erro_rpc_item(exc):
+                raise
+
     item_res = supabase.table("os_itens").select("*").eq("id", item_id).eq("os_id", os_id).execute().data
     if not item_res:
         raise HTTPException(status_code=404, detail="Item não encontrado.")
@@ -227,12 +457,23 @@ def remover_item(os_id: str, item_id: str, empresa_id: str):
 
     if item.get("estoque_id"):
         devolver_estoque(item["estoque_id"], empresa_id, item["quantidade"])
+        _registrar_kardex_os(
+            empresa_id, item["estoque_id"], "ESTORNO_OS", int(item["quantidade"]), os_id, item_id, item.get("custo_unitario"), usuario
+        )
 
     supabase.table("os_itens").delete().eq("id", item_id).eq("os_id", os_id).execute()
     recalcular_totais_os(os_id)
+    registrar_historico(
+        empresa_id=empresa_id,
+        os_id=os_id,
+        tipo="ITEM_REMOVIDO",
+        descricao=f"Removeu {item.get('quantidade', 1)}x {item.get('nome_item', 'item')}.",
+        usuario=usuario,
+    )
     return {"status": "sucesso", "detail": "Item removido e estornado (se aplicável)."}
 
 def deletar_os(os_id: str, empresa_id: str, motivo_exclusao: str):
+    _garantir_os_editavel(os_id, empresa_id)
     # Estorno, delete dos itens, delete da OS e audit_logs numa transação só (migrations/003_rpc_estoque.sql)
     try:
         supabase.rpc("deletar_os_com_estorno", {"p_os": os_id, "p_empresa": empresa_id, "p_motivo": motivo_exclusao}).execute()
@@ -244,7 +485,7 @@ def deletar_os(os_id: str, empresa_id: str, motivo_exclusao: str):
 
 def obter_dossie_impressao(os_id: str, empresa_id: str):
     response_os = supabase.table("ordens_servico").select(
-        "*, clientes(nome, telefone, cpf_cnpj, endereco), veiculos(placa, modelo, marca, cor, ano, chassi, km_atual), usuarios(nome)"
+        "*, clientes(nome, telefone, email, cpf_cnpj, endereco, cep, logradouro, numero_endereco, complemento, bairro, cidade_ibge, uf, indicador_ie), veiculos(placa, modelo, marca, cor, ano, chassi, km_atual), usuarios(nome)"
     ).eq("id", os_id).eq("empresa_id", empresa_id).execute()
 
     if not response_os.data:

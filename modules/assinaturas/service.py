@@ -340,6 +340,12 @@ def trocar_plano(empresa_id: str, dados: TrocarPlanoRequest) -> dict[str, Any]:
     eq_novo = _equivalente_mensal(novo_plano, dados.ciclo)
     is_upgrade = eq_novo >= eq_atual
 
+    if is_upgrade and (not ass.get("gateway_subscription_id") or ass.get("cancelamento_agendado")):
+        raise HTTPException(
+            status_code=400,
+            detail="Para fazer upgrade de plano, conclua um novo checkout com pagamento.",
+        )
+
     if ass.get("gateway_subscription_id"):
         provider = obter_provedor_billing(ass.get("gateway_provedor") or "asaas")
         provider.atualizar_assinatura(
@@ -565,7 +571,7 @@ def _processar_retorno_gateway(
     sessao: dict[str, Any],
     ref_id: str,
 ) -> dict[str, Any]:
-    if sessao.get("empresa_id") and str(sessao["empresa_id"]) != str(empresa_id):
+    if str(sessao.get("empresa_id") or "") != str(empresa_id):
         raise HTTPException(status_code=403, detail="Sessão de pagamento não pertence a esta oficina.")
 
     mapa = _mapa_planos()
@@ -673,6 +679,18 @@ def confirmar_sessao_checkout(empresa_id: str, session_id: str) -> dict[str, Any
 def confirmar_pagamento_checkout(empresa_id: str, payment_id: str, confirmation_token: str) -> dict[str, Any]:
     _carregar_empresa(empresa_id)
     ass = _carregar_assinatura_crua(empresa_id)
+    pag_dono = (
+        supabase.table("assinatura_pagamentos")
+        .select("id")
+        .eq("assinatura_id", ass["id"])
+        .eq("gateway_payment_id", payment_id)
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if not pag_dono:
+        raise HTTPException(status_code=403, detail="Pagamento não pertence a esta oficina.")
     provider = obter_provedor_billing()
     confirmar = getattr(provider, "confirmar_payment_intent", None)
     if not callable(confirmar):
@@ -755,6 +773,22 @@ def processar_webhook_pagamento(
     if evento.event_type in ("PAYMENT_REFUNDED", "PAYMENT_DELETED") and evento.payment_id:
         novo_st = "ESTORNADO" if evento.event_type == "PAYMENT_REFUNDED" else "FALHOU"
         supabase.table("assinatura_pagamentos").update({"status": novo_st}).eq("gateway_payment_id", evento.payment_id).execute()
+        status_ass = "CANCELADA" if evento.event_type == "PAYMENT_REFUNDED" else "ATRASADA"
+        supabase.table("assinaturas").update({"status": status_ass, "cancelamento_agendado": False, "updated_at": agora}).eq("id", ass["id"]).execute()
+        return {"ok": True, "status": status_ass}
+
+    if evento.event_type in (
+        "PAYMENT_CHARGEBACK_REQUESTED",
+        "PAYMENT_CHARGEBACK_DISPUTE",
+        "CHARGE.DISPUTE.CREATED",
+        "SUBSCRIPTION_DELETED",
+        "SUBSCRIPTION_INACTIVATED",
+        "CUSTOMER.SUBSCRIPTION.DELETED",
+    ):
+        supabase.table("assinaturas").update(
+            {"status": "CANCELADA", "gateway_subscription_id": None, "cancelamento_agendado": False, "updated_at": agora}
+        ).eq("id", ass["id"]).execute()
+        return {"ok": True, "status": "CANCELADA"}
 
     return {"ok": True, "evento": evento.event_type}
 

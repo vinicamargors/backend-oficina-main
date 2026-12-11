@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, model_validator
 from typing import Optional, Literal
 from uuid import UUID
 from datetime import date, datetime
@@ -90,7 +90,7 @@ class LinkAvaliacaoResponse(BaseModel):
 
 class EnviarAvaliacaoRequest(BaseModel):
     canal: Literal["WHATSAPP", "EMAIL"]
-    email_destino: Optional[str] = Field(None, max_length=255)
+    email_destino: Optional[EmailStr] = Field(None, max_length=255)
 
 class EnviarAvaliacaoResponse(BaseModel):
     sucesso: bool

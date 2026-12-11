@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import smtplib
 from email.message import EmailMessage
+from email.utils import formataddr
 from typing import Any, Optional
 
 import httpx
 
 _log = logging.getLogger("mecanify.notificacoes")
+
+
+def _sanitizar_log(valor: Any) -> str:
+    return re.sub(r"[\r\n\x00-\x1f\x7f]", " ", str(valor or ""))
 
 
 def enviar_alerta_cancelamento(
@@ -47,7 +53,12 @@ def enviar_alerta_cancelamento(
         ]
     )
 
-    _log.warning("CANCELAMENTO SOLICITADO: %s | motivo=%s | contato=%s", nome_fantasia, motivo_principal, aceita_contato)
+    _log.warning(
+        "CANCELAMENTO SOLICITADO: %s | motivo=%s | contato=%s",
+        _sanitizar_log(nome_fantasia),
+        _sanitizar_log(motivo_principal),
+        aceita_contato,
+    )
 
     if not destino:
         return False
@@ -142,14 +153,17 @@ def enviar_email_avaliacao(
 
     smtp_host = os.getenv("SMTP_HOST", "").strip()
     if smtp_host:
+        destino_limpo = (destino or "").strip()
+        if not destino_limpo or any(c in destino_limpo for c in ",;\r\n\x00"):
+            return False, "email_invalido"
         try:
             porta = int(os.getenv("SMTP_PORT", "587"))
             usuario = os.getenv("SMTP_USER", "").strip()
             senha = os.getenv("SMTP_PASS", "").strip()
             msg = EmailMessage()
-            msg["Subject"] = assunto
-            msg["From"] = f"{remetente_nome} <{remetente_email}>"
-            msg["To"] = destino
+            msg["Subject"] = _sanitizar_log(assunto)
+            msg["From"] = formataddr((_sanitizar_log(remetente_nome), remetente_email.strip()))
+            msg["To"] = formataddr(("", destino_limpo))
             msg.set_content(corpo_texto)
             with smtplib.SMTP(smtp_host, porta, timeout=10) as srv:
                 srv.starttls()
@@ -161,5 +175,5 @@ def enviar_email_avaliacao(
             _log.error("Erro SMTP ao enviar avaliação: %r", exc)
             return False, "erro_smtp"
 
-    _log.info("[EMAIL MOCK - Brevo] para=%s | link=%s", destino, link)
+    _log.info("[EMAIL MOCK - Brevo] para=%s | link=%s", _sanitizar_log(destino), _sanitizar_log(link))
     return True, "mock"

@@ -45,10 +45,14 @@ def excluir_categoria(empresa_id: str, nome: str):
     supabase.table("categorias_estoque").delete().eq("empresa_id", empresa_id).eq("nome", nome).execute()
     return {"status": "sucesso", "itens_reclassificados": len(movidos)}
 
-def listar_estoque_paginado(empresa_id: str, categoria: str = None, busca: str = None, skip: int = 0, limit: int = 50):
+def listar_estoque_paginado(empresa_id: str, categoria: str = None, busca: str = None, skip: int = 0, limit: int = 50, filtro_saldo: str = "todos"):
     q = supabase.table("estoque").select("*", count="exact").eq("empresa_id", empresa_id)
     if categoria:
         q = q.eq("categoria", categoria.strip().upper())
+    if filtro_saldo == "em_estoque":
+        q = q.gt("quantidade", 0)
+    elif filtro_saldo == "zerados":
+        q = q.eq("quantidade", 0)
     if busca and busca.strip():
         q = q.or_(or_ilike(("nome", busca), ("codigo", busca)))
     return pagina(q.order("nome").order("id"), skip, limit)
@@ -61,7 +65,8 @@ def _stats(itens: list) -> dict:
     for i in itens:
         qtd = i["quantidade"]
         minimo = i.get("minimo_alerta")
-        if qtd <= (5 if minimo is None else minimo):
+        minimo_val = 5 if minimo is None else int(minimo)
+        if minimo_val > 0 and qtd <= minimo_val:
             estoque_baixo += 1
         valor_custo += qtd * i["custo"]
         valor_venda += qtd * i["venda"]
@@ -81,10 +86,14 @@ def resumo_estoque(empresa_id: str, categoria: str = None):
     return _stats(todas(query))
 
 
-def listar_estoque(empresa_id: str, categoria: str = None):
+def listar_estoque(empresa_id: str, categoria: str = None, filtro_saldo: str = "todos"):
     query = supabase.table("estoque").select("*").eq("empresa_id", empresa_id)
     if categoria:
         query = query.eq("categoria", categoria.strip().upper())
+    if filtro_saldo == "em_estoque":
+        query = query.gt("quantidade", 0)
+    elif filtro_saldo == "zerados":
+        query = query.eq("quantidade", 0)
 
     itens = todas(query.order("nome").order("id"))
     return {"itens": itens, "stats": _stats(itens)}
@@ -118,10 +127,26 @@ def deletar_item(item_id: str, empresa_id: str):
     supabase.table("estoque").delete().eq("id", item_id).eq("empresa_id", empresa_id).execute()
     return {"status": "sucesso", "detail": "Item varrido do mapa logístico."}
 
-def ajustar_estoque(item_id: str, empresa_id: str, ajuste: EstoqueAjuste):
-    obter_item(item_id, empresa_id)  # 404 se não for da empresa
+def ajustar_estoque(item_id: str, empresa_id: str, ajuste: EstoqueAjuste, usuario: dict = None):
+    atual = obter_item(item_id, empresa_id)  # 404 se não for da empresa
     if ajuste.tipo == "entrada":
         devolver_estoque(item_id, empresa_id, ajuste.quantidade)
+        tipo_mov, delta = "ENTRADA_MANUAL", ajuste.quantidade
     else:
         baixar_estoque(item_id, empresa_id, ajuste.quantidade)
+        tipo_mov, delta = "AJUSTE", -ajuste.quantidade
+    try:
+        supabase.table("estoque_movimentacoes").insert(
+            {
+                "empresa_id": empresa_id,
+                "estoque_id": item_id,
+                "tipo": tipo_mov,
+                "quantidade": delta,
+                "custo_unitario": atual.get("custo"),
+                "usuario_id": str(usuario["id"]) if usuario and usuario.get("id") else None,
+                "observacao": "Ajuste manual no estoque",
+            }
+        ).execute()
+    except Exception:
+        pass
     return obter_item(item_id, empresa_id)

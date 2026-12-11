@@ -35,7 +35,8 @@ def enviar_mensagem_whatsapp(telefone: str, mensagem: str) -> dict:
     instancia = os.getenv("EVOLUTION_INSTANCE", "").strip()
 
     if modo == "mock" or not (url_base and api_key and instancia):
-        _log.info("[WHATSAPP MOCK - Evolution/Baileys] para=%s | texto=%s", numero, mensagem)
+        msg_segura = re.sub(r"[\r\n\x00-\x1f\x7f]", " ", str(mensagem or ""))
+        _log.info("[WHATSAPP MOCK - Evolution/Baileys] para=%s | texto=%s", numero, msg_segura)
         return {"ok": True, "modo": "mock", "destino": numero}
 
     endpoint = f"{url_base}/message/sendText/{instancia}"

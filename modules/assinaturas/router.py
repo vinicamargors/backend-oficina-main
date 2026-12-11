@@ -1,11 +1,11 @@
 import json
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from typing import List
 from uuid import UUID
 
 from core.assinaturas import listar_planos_catalogo
-from core.security import exigir_cargos
+from core.security import exigir_cargos, ler_body_limitado
 from . import schemas, service
 
 planos_router = APIRouter()
@@ -75,9 +75,14 @@ def post_cancelar(
 
 @webhooks_router.post("/pagamentos/{provedor}")
 async def post_webhook_pagamento(provedor: str, request: Request):
-    raw_body = await request.body()
-    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    return service.processar_webhook_pagamento(provedor, dict(request.headers), payload, raw_body)
+    raw_body = await ler_body_limitado(request, 1_048_576)
+    headers = dict(request.headers)
+    service.obter_provedor_billing(provedor).validar_webhook(headers, raw_body)
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Payload JSON inválido.")
+    return service.processar_webhook_pagamento(provedor, headers, payload, raw_body)
 
 
 @admin_router.get("")

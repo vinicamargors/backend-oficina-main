@@ -78,11 +78,18 @@ def com_plano(empresas: list) -> list:
 
 def gravar_plano(empresa_id: str, plano: str = PLANO_PADRAO) -> None:
     """Cria a assinatura da oficina ou troca o plano. Não mexe no resto (status, valores)."""
+    payload: dict[str, Any] = {"plano": plano}
+    try:
+        plano_row = obter_plano_por_slug(plano)
+    except Exception:
+        plano_row = None
+    if plano_row and plano_row.get("id"):
+        payload["plano_id"] = plano_row["id"]
     existente = supabase.table("assinaturas").select("id").eq("empresa_id", empresa_id).execute().data
     if existente:
-        supabase.table("assinaturas").update({"plano": plano}).eq("empresa_id", empresa_id).execute()
+        supabase.table("assinaturas").update(payload).eq("empresa_id", empresa_id).execute()
     else:
-        supabase.table("assinaturas").insert({"empresa_id": empresa_id, "plano": plano}).execute()
+        supabase.table("assinaturas").insert({"empresa_id": empresa_id, **payload}).execute()
 
 
 def listar_planos_catalogo(apenas_publicos: bool = True) -> list[dict[str, Any]]:
@@ -182,6 +189,15 @@ def obter_contexto_limites(empresa_id: str) -> tuple[dict[str, Any], dict[str, A
     return ass, limites
 
 
+def _exigir_assinatura_ativa(ass: dict[str, Any]) -> None:
+    sit = calcular_situacao_assinatura(ass)
+    if sit["status_efetivo"] in ("ATRASADA", "CANCELADA"):
+        raise HTTPException(
+            status_code=403,
+            detail="Assinatura inativa, expirada ou pendente de pagamento. Regularize em Dados da Oficina > Plano e assinatura.",
+        )
+
+
 def exigir_limite_funcionarios(empresa_id: str) -> None:
     """Bloqueia criação/reativação de usuário ativo acima do limite do plano."""
     try:
@@ -189,12 +205,18 @@ def exigir_limite_funcionarios(empresa_id: str) -> None:
     except Exception:
         return  # ambiente sem tabela `planos` ou erro transitório não trava fluxo legado
 
+    _exigir_assinatura_ativa(ass)
     max_func = limites.get("max_funcionarios")
     if max_func is None:
         return
 
-    ativos = contar_usuarios_ativos(empresa_id)
-    if ativos >= int(max_func):
+    try:
+        rpc_res = supabase.rpc("verificar_vaga_usuario_lock", {"p_empresa": empresa_id, "p_max": int(max_func)}).execute()
+        tem_vaga = rpc_res.data if isinstance(rpc_res.data, bool) else None
+    except Exception:
+        tem_vaga = None
+
+    if tem_vaga is False or (tem_vaga is None and contar_usuarios_ativos(empresa_id) >= int(max_func)):
         nome_plano = (ass.get("_plano") or {}).get("nome") or ass.get("plano") or "atual"
         raise HTTPException(
             status_code=403,
@@ -212,6 +234,7 @@ def exigir_recurso(chave_recurso: str):
             return usuario
         empresa_id = str(usuario["empresa_id"])
         ass, limites = obter_contexto_limites(empresa_id)
+        _exigir_assinatura_ativa(ass)
         recursos = limites.get("recursos") or {}
         if not recursos.get(chave_recurso, False):
             nome_plano = (ass.get("_plano") or {}).get("nome") or ass.get("plano") or "atual"

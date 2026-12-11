@@ -14,7 +14,8 @@ dia="$(date -u +%F)"
 dir="$(mktemp -d /var/tmp/backup.XXXXXX)"
 trap 'rm -rf "$dir"' EXIT
 arq="$dir/mecanify-$dia.dump"
-PG=(docker run --rm -i -e "PGURL=$BACKUP_DB_URL" postgres:17-alpine)   # pg_dump precisa ser >= a versao do servidor (17)
+export PGURL="$BACKUP_DB_URL"
+PG=(docker run --rm -i -e PGURL postgres:17-alpine)   # pg_dump precisa ser >= a versao do servidor (17); -e sem valor evita expor segredo em ps/cmdline
 
 # public = os dados; auth = logins e senhas. Formato custom (-Fc): comprimido e restauravel por tabela.
 "${PG[@]}" sh -c 'pg_dump "$PGURL" -Fc --no-owner --no-privileges -n public -n auth' > "$arq"

@@ -1,6 +1,11 @@
+import re
 from core.database import supabase
 from fastapi import Response
 from datetime import datetime
+
+
+def _sanitizar_linha(valor) -> str:
+    return re.sub(r"[\r\n\x00-\x1f\x7f]", " ", str(valor or ""))
 
 def listar_logs(empresa_id: str, tabela: str = None, operacao: str = None, data_ini: str = None, data_fim: str = None):
     query = supabase.table("audit_logs").select("*").eq("empresa_id", empresa_id).order("criado_em", desc=True).limit(500)
@@ -18,11 +23,14 @@ def exportar_logs_txt(empresa_id: str, data_ini: str = None, data_fim: str = Non
 
     linhas = [f"=== LOG DE AUDITORIA — {datetime.now().strftime('%d/%m/%Y %H:%M')} ===\n"]
     for log in logs:
-        dt = log.get("criado_em", "")[:19].replace("T", " ")
-        linhas.append(f"[{dt}] {log['operacao']:6} | Tabela: {log['tabela']:20} | ID: {log.get('registro_id', '')}")
+        dt = _sanitizar_linha(log.get("criado_em", "")[:19].replace("T", " "))
+        op = _sanitizar_linha(log.get("operacao", ""))
+        tab = _sanitizar_linha(log.get("tabela", ""))
+        reg_id = _sanitizar_linha(log.get("registro_id", ""))
+        linhas.append(f"[{dt}] {op:6} | Tabela: {tab:20} | ID: {reg_id}")
         
         if log['operacao'] == 'DELETE' and log.get('dados_antes'):
-            motivo = log['dados_antes'].get('motivo_exclusao', 'Exclusão direta no sistema')
+            motivo = _sanitizar_linha(log['dados_antes'].get('motivo_exclusao', 'Exclusão direta no sistema'))
             linhas.append(f"         Motivo: {motivo}")
         linhas.append("")
 

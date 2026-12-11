@@ -397,6 +397,7 @@ def processar_avaliacoes_automaticas(agora: Optional[datetime] = None) -> dict:
         .is_("avaliacao_enviada_em", "null")
         .lte("pago_em", corte_24h)
         .gte("pago_em", janela_max)
+        .order("pago_em")
         .limit(50)
         .execute()
         .data
@@ -415,6 +416,7 @@ def processar_avaliacoes_automaticas(agora: Optional[datetime] = None) -> dict:
         cliente = os_row.get("clientes") or {}
         telefone = (cliente.get("telefone") or "").strip()
         if not telefone:
+            _marcar_envio_avaliacao(os_id, "SEM_TELEFONE", ref)
             ignorados += 1
             continue
 
@@ -434,6 +436,7 @@ def processar_avaliacoes_automaticas(agora: Optional[datetime] = None) -> dict:
             _marcar_envio_avaliacao(os_id, "WHATSAPP_AUTO", ref)
             enviados += 1
         else:
+            _marcar_envio_avaliacao(os_id, "FALHA_ENVIO", ref)
             ignorados += 1
 
     return {"verificadas": len(pendentes), "enviadas": enviados, "ignoradas": ignorados}
@@ -487,10 +490,10 @@ def _calcular_horas_extras(pontos: list[dict], jornada_horas: float = _JORNADA_D
         trabalhado = max(saidas) - min(entradas)
         if trabalhado <= 0:
             continue
-        almoco_sai = regs.get("ALMOCO_SAIDA")
-        almoco_ret = regs.get("ALMOCO_RETORNO")
+        almoco_sai = sorted(regs.get("ALMOCO_SAIDA") or [])
+        almoco_ret = sorted(regs.get("ALMOCO_RETORNO") or [])
         if almoco_sai and almoco_ret:
-            intervalo = min(almoco_ret) - max(almoco_sai)
+            intervalo = sum(max(0, r - s) for s, r in zip(almoco_sai, almoco_ret))
             if intervalo > 0:
                 trabalhado -= intervalo
         horas_dia = max(0.0, trabalhado / 3600.0)
@@ -543,7 +546,7 @@ def calcular_previa_folha(empresa_id: str, mes_referencia: str) -> FolhaPreviaRe
         fim_mes = f"{ano:04d}-{mes:02d}-{ultimo_dia:02d}"
         pontos = supabase.table("pontos_eletronicos").select(
             "usuario_id, data, hora, tipo"
-        ).eq("empresa_id", empresa_id).gte("data", inicio_mes).lte("data", fim_mes).execute().data or []
+        ).eq("empresa_id", empresa_id).eq("dentro_raio", True).gte("data", inicio_mes).lte("data", fim_mes).execute().data or []
         for p in pontos:
             uid = p.get("usuario_id")
             if uid:

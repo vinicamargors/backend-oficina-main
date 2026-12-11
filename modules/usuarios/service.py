@@ -28,9 +28,19 @@ COLUNAS_EQUIPE = "id, nome, email, telefone, cargo, ativo, bate_ponto, empresa_i
 def listar_equipe(empresa_id: str):
     return supabase.table("usuarios").select(COLUNAS_EQUIPE).eq("empresa_id", empresa_id).order("nome").execute().data
 
+def _garantir_telefone_unico(tel_limpo: Optional[str], usuario_id: Optional[str] = None) -> None:
+    if not tel_limpo:
+        return
+    existentes = supabase.table("usuarios").select("id").eq("telefone", tel_limpo).execute().data or []
+    if any(str(r.get("id")) != str(usuario_id or "") for r in existentes):
+        raise HTTPException(status_code=409, detail="Este telefone já está cadastrado para outro usuário.")
+
+
 def criar_usuario(dados: UsuarioCreate, empresa_id: str):
     if dados.ativo:
         exigir_limite_funcionarios(empresa_id)
+    tel_limpo = limpar_telefone(dados.telefone) or None
+    _garantir_telefone_unico(tel_limpo)
     try:
         user_auth = supabase_admin.auth.admin.create_user({
             "email": dados.email,
@@ -44,7 +54,7 @@ def criar_usuario(dados: UsuarioCreate, empresa_id: str):
         "id": user_auth.user.id,
         "nome": dados.nome,
         "email": dados.email,
-        "telefone": limpar_telefone(dados.telefone) if dados.telefone else None,
+        "telefone": tel_limpo,
         "cargo": dados.cargo,
         "ativo": dados.ativo,
         "empresa_id": empresa_id,
@@ -62,12 +72,18 @@ def criar_usuario(dados: UsuarioCreate, empresa_id: str):
     response = supabase.table("usuarios").insert(db_data).execute()
     return response.data[0]
 
-def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate):
+def _bloquear_alvo_master(alvo: dict, cargo_chamador: Optional[str]) -> None:
+    if alvo.get("cargo") == "master" and cargo_chamador != "master":
+        raise HTTPException(status_code=403, detail="Apenas usuários master podem gerenciar contas master.")
+
+
+def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate, cargo_chamador: Optional[str] = None):
     existente = supabase.table("usuarios").select("*").eq("id", usuario_id).eq("empresa_id", empresa_id).execute().data
     if not existente:
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
+    _bloquear_alvo_master(existente[0], cargo_chamador)
 
-    user_email = (dados.email or existente[0].get("email") or "").strip().lower()
+    email_cadastrado = (existente[0].get("email") or "").strip().lower()
 
     if dados.senha:
         senha_sincronizada = False
@@ -78,22 +94,28 @@ def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate):
         except Exception:
             pass
 
-        # 2. Se não encontrou pelo ID (ex: usuário criado no banco sem ID correspondente no Auth), busca pelo email
-        if not senha_sincronizada and user_email:
+        # 2. Se não encontrou pelo ID (ex: usuário criado no banco sem ID correspondente no Auth), busca apenas pelo email já cadastrado
+        if not senha_sincronizada and email_cadastrado:
             try:
-                target_user = _achar_auth_por_email(user_email)
+                target_user = _achar_auth_por_email(email_cadastrado)
                 if target_user:
+                    if str(target_user.id) != str(usuario_id):
+                        outro = supabase.table("usuarios").select("id").eq("id", str(target_user.id)).execute().data or []
+                        if any(str(r.get("id")) != str(usuario_id) for r in outro):
+                            raise HTTPException(status_code=400, detail="Não foi possível sincronizar a senha com este usuário.")
                     supabase_admin.auth.admin.update_user_by_id(target_user.id, {"password": dados.senha})
                     senha_sincronizada = True
                 else:
                     # 3. Se o funcionário não existia no Supabase Auth, cria o acesso dele agora com a nova senha!
                     supabase_admin.auth.admin.create_user({
                         "id": usuario_id,
-                        "email": user_email,
+                        "email": email_cadastrado,
                         "password": dados.senha,
                         "email_confirm": True
                     })
                     senha_sincronizada = True
+            except HTTPException:
+                raise
             except Exception as e:
                 raise HTTPException(status_code=400, detail=_erro_auth(e, "Não foi possível trocar a senha agora."))
 
@@ -117,7 +139,9 @@ def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate):
         campos.pop("email", None)
 
     if "telefone" in campos and campos["telefone"] is not None:
-        campos["telefone"] = limpar_telefone(campos["telefone"])
+        tel_limpo = limpar_telefone(campos["telefone"]) or None
+        _garantir_telefone_unico(tel_limpo, usuario_id)
+        campos["telefone"] = tel_limpo
 
     if not campos:
         return existente[0]
@@ -130,16 +154,21 @@ def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate):
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
     return response.data[0]
 
-def desativar_usuario(usuario_id: str, empresa_id: str):
+def desativar_usuario(usuario_id: str, empresa_id: str, cargo_chamador: Optional[str] = None):
+    existente = supabase.table("usuarios").select("id, cargo").eq("id", usuario_id).eq("empresa_id", empresa_id).execute().data
+    if not existente:
+        raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
+    _bloquear_alvo_master(existente[0], cargo_chamador)
     response = supabase.table("usuarios").update({"ativo": False}).eq("id", usuario_id).eq("empresa_id", empresa_id).execute()
     if not response.data:
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
     return {"status": "sucesso", "detail": "Funcionário desativado com sucesso (exclusão lógica)."}
 
-def reativar_usuario(usuario_id: str, empresa_id: str):
-    existente = supabase.table("usuarios").select("id, ativo").eq("id", usuario_id).eq("empresa_id", empresa_id).execute().data
+def reativar_usuario(usuario_id: str, empresa_id: str, cargo_chamador: Optional[str] = None):
+    existente = supabase.table("usuarios").select("id, ativo, cargo").eq("id", usuario_id).eq("empresa_id", empresa_id).execute().data
     if not existente:
         raise HTTPException(status_code=404, detail="Funcionário não encontrado.")
+    _bloquear_alvo_master(existente[0], cargo_chamador)
     if not existente[0].get("ativo"):
         exigir_limite_funcionarios(empresa_id)
     supabase.table("usuarios").update({"ativo": True}).eq("id", usuario_id).eq("empresa_id", empresa_id).execute()

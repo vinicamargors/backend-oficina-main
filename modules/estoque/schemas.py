@@ -19,6 +19,14 @@ class EstoqueBase(BaseModel):
     venda: float = Field(default=0.0, ge=0.0)
     minimo_alerta: int = Field(default=5, ge=0)
     codigo: Optional[str] = Field(None, max_length=50)
+    ncm: Optional[str] = Field(None, max_length=8)
+    cest: Optional[str] = Field(None, max_length=7)
+    cfop_padrao: Optional[str] = Field(None, max_length=4)
+    csosn_cst: Optional[str] = Field(None, max_length=4)
+    origem: Optional[int] = Field(default=0, ge=0, le=8)
+    unidade: Optional[str] = Field(default='UN', max_length=6)
+    ean: Optional[str] = Field(None, max_length=14)
+    ultima_nota_entrada_id: Optional[UUID] = None
     empresa_id: UUID
 
     _categoria = field_validator("categoria")(normalizar_categoria)
@@ -34,6 +42,13 @@ class EstoqueUpdate(BaseModel):
     venda: Optional[float] = Field(None, ge=0.0)
     minimo_alerta: Optional[int] = Field(None, ge=0)
     codigo: Optional[str] = Field(None, max_length=50)
+    ncm: Optional[str] = Field(None, max_length=8)
+    cest: Optional[str] = Field(None, max_length=7)
+    cfop_padrao: Optional[str] = Field(None, max_length=4)
+    csosn_cst: Optional[str] = Field(None, max_length=4)
+    origem: Optional[int] = Field(None, ge=0, le=8)
+    unidade: Optional[str] = Field(None, max_length=6)
+    ean: Optional[str] = Field(None, max_length=14)
 
     @field_validator("categoria")
     @classmethod

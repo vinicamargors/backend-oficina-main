@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends, Query
 from typing import Optional
 from uuid import UUID
 from core.security import exigir_cargos
+from core.assinaturas import exigir_recurso
 from . import schemas, service
 
-router = APIRouter(dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "master"))])
+router = APIRouter(dependencies=[Depends(exigir_cargos("DONO", "FINANCEIRO", "master")), Depends(exigir_recurso("bi_financeiro"))])
 
 @router.get("/{empresa_id}", response_model=schemas.FinanceiroResponse)
 def get_dados_financeiros(
