@@ -67,8 +67,8 @@ async def _servico_indisponivel(request, exc):
 app.add_exception_handler(httpx.TransportError, _servico_indisponivel)
 
 # 1. MIDDLEWARE DO CORS (Aduana de liberação do React)
-# ALLOWED_ORIGINS="https://app.mecanify.com.br" em produção (front e API na mesma origem); sem a variável, aceita tudo
-# como antes (Render/dev). Vazio ("") fecha o CORS de vez.
+# ALLOWED_ORIGINS restringe as origens permitidas; sem a variável, fecha por padrão em https://app.mecanify.com.br.
+# Vazio ("") fecha o CORS de vez.
 _origens = os.getenv("ALLOWED_ORIGINS")
 app.add_middleware(
     CORSMiddleware,

@@ -21,16 +21,19 @@ def test_health():
     assert r.status_code == 200 and r.json() == {"status": "ok"}
 
 
-@pytest.mark.cenario("F41-C", "Com ALLOWED_ORIGINS só o domínio do app passa no CORS; sem a variável tudo passa (compatível com o Render)")
+@pytest.mark.cenario("F41-C", "Com ALLOWED_ORIGINS só as origens configuradas passam; sem a variável, fecha no domínio padrão do app")
 def test_cors_por_variavel(monkeypatch):
     try:
-        monkeypatch.setenv("ALLOWED_ORIGINS", ORIGEM)
-        fechado = TestClient(importlib.reload(main).app)
-        assert _preflight(fechado, ORIGEM) == ORIGEM
-        assert _preflight(fechado, "https://evil.example") is None
+        extra = "https://preview.mecanify.com.br"
+        monkeypatch.setenv("ALLOWED_ORIGINS", f"{ORIGEM},{extra}")
+        configurado = TestClient(importlib.reload(main).app)
+        assert _preflight(configurado, ORIGEM) == ORIGEM
+        assert _preflight(configurado, extra) == extra
+        assert _preflight(configurado, "https://evil.example") is None
         monkeypatch.delenv("ALLOWED_ORIGINS")
-        aberto = TestClient(importlib.reload(main).app)
-        assert _preflight(aberto, "https://qualquer.example") == "https://qualquer.example"
+        padrao = TestClient(importlib.reload(main).app)
+        assert _preflight(padrao, ORIGEM) == ORIGEM
+        assert _preflight(padrao, "https://qualquer.example") is None
     finally:
         monkeypatch.undo()
         importlib.reload(main)
