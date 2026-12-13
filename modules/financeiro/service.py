@@ -27,7 +27,7 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
 
     def buscar(ini, fim, status=None):
         q = supabase.table("ordens_servico").select(
-            "status, total_geral, lucro_estimado, data_abertura, data_fechamento"
+            "status, total_geral, lucro_estimado, data_abertura, data_fechamento, os_itens(tipo, quantidade, venda_unitario, custo_unitario)"
         ).eq("empresa_id", empresa_id).order("id")
         if status:
             q = q.in_("status", status)
@@ -43,6 +43,8 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
     faturamento_pago = 0.0
     faturamento_projetado = 0.0
     lucro_realizado = 0.0
+    custo_informado = 0.0
+    vendas_sem_custo = 0.0
     total_os_concluidas = 0
 
     hist_map = defaultdict(lambda: [0.0, 0.0])
@@ -52,7 +54,7 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
         if not raw_date:
             continue
         dt_os = para_br(raw_date)
-        if (os.get("status") == "PAGO") or (os.get("status") == "FINALIZADO" and (hoje - dt_os).days >= 30):
+        if os.get("status") == "PAGO":
             hist_map[f"{dt_os.month:02d}/{dt_os.year}"][0] += float(os.get("total_geral") or 0.0)
             hist_map[f"{dt_os.month:02d}/{dt_os.year}"][1] += float(os.get("lucro_estimado") or 0.0)
 
@@ -66,11 +68,18 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
             continue
 
         dt_os = para_br(raw_date)
-        is_pago_real = (status == "PAGO") or (status == "FINALIZADO" and (hoje - dt_os).days >= 30)
+        is_pago_real = status == "PAGO"
 
         if is_pago_real:
             faturamento_pago += total
             lucro_realizado += lucro
+            for item in os.get("os_itens") or []:
+                quantidade = float(item.get("quantidade") or 0)
+                custo = item.get("custo_unitario")
+                if item.get("tipo") in ("PECA", "TERCEIRIZADO") and custo is None:
+                    vendas_sem_custo += quantidade * float(item.get("venda_unitario") or 0)
+                elif custo is not None:
+                    custo_informado += quantidade * float(custo)
             total_os_concluidas += 1
         elif status in ["ORCAMENTO", "EXECUCAO", "FINALIZADO", "AGUARDANDO_PECA"]:
             faturamento_projetado += total
@@ -96,6 +105,8 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
         "faturamento_pago": round(faturamento_pago, 2),
         "faturamento_projetado": round(faturamento_projetado, 2),
         "lucro_realizado": round(lucro_realizado, 2),
+        "custo_informado": round(custo_informado, 2),
+        "vendas_sem_custo": round(vendas_sem_custo, 2),
         "ticket_medio": round(ticket_medio, 2),
         "historico_6_meses": historico
     }

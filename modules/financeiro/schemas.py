@@ -10,6 +10,8 @@ class FinanceiroResponse(BaseModel):
     faturamento_pago: float     # Dinheiro real no caixa (Status PAGO)
     faturamento_projetado: float # Dinheiro que vai entrar (Status EXECUCAO, FINALIZADO)
     lucro_realizado: float       # Lucro real das OS Pagas
+    custo_informado: float
+    vendas_sem_custo: float
     ticket_medio: float          # Quanto cada carro deixa em média na oficina
     historico_6_meses: List[SerieTemporalMes]
 

@@ -100,16 +100,30 @@ def test_periodo_na_query(banco):
 
 @pytest.mark.cenario("F7-F2", "Mesmos totais de antes (valores conferidos contra o código antigo num Postgres real): 23:30 BRT fica no dia 11, 00:00 e 23:59:59 no 12")
 @pytest.mark.parametrize("ini, fim, esperado", [
-    (None, None, (1900.0, 355.0, 312.0, 237.5)),
+    (None, None, (1500.0, 755.0, 212.0, 214.29)),
     ("2026-11-12", "2026-11-12", (270.0, 5.0, 57.0, 90.0)),
     ("2026-11-01", "2026-11-30", (431.0, 355.0, 103.0, 86.2)),
-    ("2026-09-01", "2026-09-30", (400.0, 0.0, 100.0, 400.0)),
+    ("2026-09-01", "2026-09-30", (0.0, 400.0, 0.0, 0.0)),
     ("2026-11-13", "2026-11-13", (61.0, 0.0, 6.0, 61.0)),
-    ("2026-11-12", None, (1900.0, 355.0, 312.0, 237.5)),  # só uma das datas: sem filtro (como antes)
+    ("2026-11-12", None, (1500.0, 755.0, 212.0, 214.29)),  # só uma das datas: sem filtro
 ])
 def test_totais_iguais(banco, ini, fim, esperado):
     r = fin.obter_dados_financeiros(E, ini, fim)
     assert (r["faturamento_pago"], r["faturamento_projetado"], r["lucro_realizado"], r["ticket_medio"]) == esperado
+
+
+def test_dre_custo_informado_e_venda_sem_custo(monkeypatch):
+    ordem = _os("PAGO", 470, 210, "2026-11-01T12:00:00Z")
+    ordem["os_itens"] = [
+        {"tipo": "PECA", "quantidade": 2, "venda_unitario": 100, "custo_unitario": None},
+        {"tipo": "PECA", "quantidade": 1, "venda_unitario": 50, "custo_unitario": 0},
+        {"tipo": "PECA", "quantidade": 1, "venda_unitario": 100, "custo_unitario": 60},
+        {"tipo": "MAO_OBRA", "quantidade": 1, "venda_unitario": 120, "custo_unitario": None},
+    ]
+    monkeypatch.setattr(fin, "supabase", _Banco([ordem]))
+    monkeypatch.setattr(fin, "agora_br", lambda: HOJE)
+    resultado = fin.obter_dados_financeiros(E)
+    assert (resultado["faturamento_pago"], resultado["lucro_realizado"], resultado["custo_informado"], resultado["vendas_sem_custo"]) == (470, 210, 60, 200)
 
 
 @pytest.mark.cenario("F7-F3", "Histórico de 6 meses não depende do período filtrado")
@@ -118,7 +132,7 @@ def test_historico_independe_do_periodo(banco):
     com = fin.obter_dados_financeiros(E, "2026-11-12", "2026-11-12")["historico_6_meses"]
     assert sem == com
     assert [m["mes_ano"] for m in sem] == ["06/2026", "07/2026", "08/2026", "09/2026", "10/2026", "11/2026"]
-    assert sem[0]["faturamento"] == 70.0 and sem[3]["faturamento"] == 400.0  # 03/2026 (999) fica de fora
+    assert sem[0]["faturamento"] == 70.0 and sem[3]["faturamento"] == 0.0
 
 
 @pytest.mark.cenario("F7-F4", "Inteligência financeira filtra no banco e ignora OS de outra empresa")
@@ -220,4 +234,4 @@ def test_processar_audio(monkeypatch):
     assert baixados == ["https://wa.net/a.ogg"] and len(chamadas_gemini) == 1
     assert baixas == [("est-oleo", 1)]
     assert [(i["nome_item"], i["estoque_id"], i["custo_unitario"]) for i in tabelas.itens] == [
-        ("Filtro de Óleo", "est-oleo", 20.0), ("filtro", None, 0.0), ("Mão de obra - troca", None, 0.0)]
+        ("Filtro de Óleo", "est-oleo", 20.0), ("filtro", None, None), ("Mão de obra - troca", None, None)]

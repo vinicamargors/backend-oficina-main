@@ -286,7 +286,7 @@ async def processar_e_injetar_audio(req: schemas.ProcessarAudioRequest):
     itens_inseridos = []
     for item in dados_extraidos.get("itens", []):
         estoque_id = None
-        custo_unitario = 0.0
+        custo_unitario = None
 
         if item["tipo"] == "PECA" and estoque_empresa:
             alvo = normalizar_nome(item["nome_item"])
@@ -295,7 +295,7 @@ async def processar_e_injetar_audio(req: schemas.ProcessarAudioRequest):
                 try:
                     baixar_estoque(match["id"], req.empresa_id, item["quantidade"])
                     estoque_id = match["id"]
-                    custo_unitario = float(match.get("custo") or 0.0)
+                    custo_unitario = float(match["custo"]) if match.get("custo") is not None else None
                 except HTTPException:
                     pass  # sem saldo: a peça entra na OS sem vínculo, o estoque não é zerado em silêncio
 
