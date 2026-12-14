@@ -14,7 +14,8 @@ from .historico import ROTULO_STATUS, listar_historico, registrar_historico
 def numero_da_busca(termo: str) -> Optional[int]:
     """Número da OS digitado na busca: só dígitos (aceita # e espaços); 0 não é número."""
     t = termo.replace("#", "").replace(" ", "")
-    return int(t) if t.isdigit() and int(t) > 0 else None
+    # ASCII e até o teto do integer do Postgres: "²" faria int() estourar e 99999999999 daria erro no banco
+    return int(t) if t.isascii() and t.isdigit() and 0 < int(t) <= 2147483647 else None
 
 
 def listar_os(

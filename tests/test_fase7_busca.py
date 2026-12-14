@@ -146,7 +146,8 @@ def test_busca_acha_os_5999(api, token, seed_ids, admin):
 
 
 @pytest.mark.parametrize("termo,esperado", [("21", 21), ("#021", 21), ("# 0021 ", 21), ("1", 1),
-                                            ("0", None), ("#", None), ("000", None), ("abc21", None), ("ABC1D23", None)])
+                                            ("0", None), ("#", None), ("000", None), ("abc21", None), ("ABC1D23", None),
+                                            ("²", None), ("٣", None), ("99999999999", None), ("2147483647", 2147483647)])
 def test_numero_da_busca(termo, esperado):
     assert os_service.numero_da_busca(termo) == esperado
 
