@@ -65,6 +65,28 @@ BEGIN
   RETURN n;
 END $$;
 
+-- Excluir OS recusada não devolve estoque de novo: o saldo já voltou ao recusar.
+CREATE OR REPLACE FUNCTION public.deletar_os_com_estorno(p_os uuid, p_empresa uuid, p_motivo text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE os_row ordens_servico%ROWTYPE;
+BEGIN
+  SELECT * INTO os_row FROM ordens_servico WHERE id = p_os AND empresa_id = p_empresa FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'OS_NAO_ENCONTRADA'; END IF;
+
+  IF os_row.status <> 'ORCAMENTO_RECUSADO' THEN
+    UPDATE estoque e SET quantidade = e.quantidade + s.qtd
+      FROM (SELECT estoque_id, sum(quantidade)::integer AS qtd FROM os_itens
+             WHERE os_id = p_os AND estoque_id IS NOT NULL GROUP BY estoque_id) s
+     WHERE e.id = s.estoque_id AND e.empresa_id = p_empresa;
+  END IF;
+
+  DELETE FROM os_itens WHERE os_id = p_os;
+  DELETE FROM ordens_servico WHERE id = p_os AND empresa_id = p_empresa;
+  INSERT INTO audit_logs (tabela, operacao, registro_id, empresa_id, dados_antes)
+  VALUES ('ordens_servico', 'DELETE', p_os::text, p_empresa, to_jsonb(os_row) || jsonb_build_object('motivo_exclusao', p_motivo));
+  RETURN jsonb_build_object('status', 'sucesso');
+END $$;
+
 REVOKE ALL ON FUNCTION public.recusar_orcamento(uuid, uuid, uuid, text, text), public.reabrir_orcamento(uuid, uuid, uuid, text),
   public.recusar_orcamentos_vencidos() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.recusar_orcamento(uuid, uuid, uuid, text, text), public.reabrir_orcamento(uuid, uuid, uuid, text),
@@ -74,6 +96,7 @@ COMMIT;
 
 -- Rollback (só se nenhuma OS estiver ORCAMENTO_RECUSADO; senão reabra antes):
 --   BEGIN;
+--   (restaurar deletar_os_com_estorno da 100_esquema_sp.sql)
 --   DROP FUNCTION public.recusar_orcamento(uuid, uuid, uuid, text, text), public.reabrir_orcamento(uuid, uuid, uuid, text),
 --     public.recusar_orcamentos_vencidos();
 --   ALTER TABLE public.ordens_servico DROP CONSTRAINT ordens_servico_status_check;

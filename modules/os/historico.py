@@ -15,6 +15,7 @@ ROTULO_STATUS = {
     "EXECUCAO": "Em execução",
     "FINALIZADO": "Finalizada",
     "PAGO": "Paga",
+    "ORCAMENTO_RECUSADO": "Orçamento recusado",
 }
 
 

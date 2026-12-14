@@ -16,7 +16,7 @@ class OSUpdate(BaseModel):
     mecanico_responsavel_id: Optional[UUID] = None
     descricao_problema: Optional[str] = None
     km_atual: Optional[int] = None
-    status: Optional[Literal['ORCAMENTO', 'AGUARDANDO_PECA', 'EXECUCAO', 'FINALIZADO', 'PAGO']] = None
+    status: Optional[Literal['ORCAMENTO', 'AGUARDANDO_PECA', 'EXECUCAO', 'FINALIZADO', 'PAGO', 'ORCAMENTO_RECUSADO']] = None
     forma_pagamento: FormaPagamento = None
 
 class OSItemCreate(BaseModel):

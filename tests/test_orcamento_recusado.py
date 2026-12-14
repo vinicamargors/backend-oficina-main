@@ -122,3 +122,10 @@ def test_duas_recusas_concorrentes_devolvem_uma_vez(admin, cenario):
         resultados = sorted(pool.map(tentar, range(2)))
     assert resultados == ["erro", "ok"]
     assert _saldo(admin, cenario["estoque"]) == 10
+
+
+@integracao
+def test_excluir_os_recusada_nao_devolve_estoque_de_novo(admin, cenario):
+    _recusar(cenario)
+    _rpc("deletar_os_com_estorno", p_os=cenario["os"], p_empresa=cenario["empresa"], p_motivo="teste")
+    assert _saldo(admin, cenario["estoque"]) == 10

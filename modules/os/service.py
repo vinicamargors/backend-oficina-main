@@ -9,6 +9,7 @@ from core.tempo import agora_br
 from typing import List, Optional
 from .schemas import OSCreate, OSUpdate, OSItemCreate, OSItemUpdate
 from .historico import ROTULO_STATUS, listar_historico, registrar_historico
+from .transicoes import validar_transicao
 
 
 def numero_da_busca(termo: str) -> Optional[int]:
@@ -194,10 +195,15 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate, usuario: Optional
     novo_status = campos.get("status")
     if status_atual == "PAGO":
         raise HTTPException(status_code=409, detail="Ordem de Serviço paga não pode ser alterada.")
-    if status_atual == "FINALIZADO" and novo_status and novo_status not in ("FINALIZADO", "PAGO"):
-        raise HTTPException(status_code=409, detail="Ordem de Serviço finalizada não pode ser reaberta.")
+    if novo_status:
+        validar_transicao(status_atual, novo_status)
+    if status_atual == "ORCAMENTO_RECUSADO" and novo_status != "ORCAMENTO":
+        raise HTTPException(status_code=409, detail="Orçamento recusado não pode ser alterado. Reabra o orçamento.")
     if usuario and usuario.get("cargo") == "MECANICO" and novo_status == "PAGO":
         raise HTTPException(status_code=403, detail="Mecânico não tem permissão para marcar OS como paga.")
+
+    if novo_status and novo_status != status_atual and "ORCAMENTO_RECUSADO" in (novo_status, status_atual):
+        return _recusar_ou_reabrir(os_id, empresa_id, novo_status, usuario, os_atual)
 
     garantir_da_empresa("usuarios", campos.get("mecanico_responsavel_id"), empresa_id, "Mecânico")
 
@@ -249,14 +255,41 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate, usuario: Optional
 
     return atualizada
 
+def _recusar_ou_reabrir(os_id: str, empresa_id: str, novo_status: str, usuario: Optional[dict], os_atual: dict) -> dict:
+    """ORCAMENTO <-> ORCAMENTO_RECUSADO: status, estoque e histórico mudam juntos numa função SQL (migration 107)."""
+    autor = {"p_usuario": str(usuario["id"]) if usuario and usuario.get("id") else None,
+             "p_autor": (usuario.get("nome") if usuario else None) or "Sistema"}
+    base = {"p_os": os_id, "p_empresa": empresa_id, **autor}
+    try:
+        if novo_status == "ORCAMENTO_RECUSADO":
+            supabase.rpc("recusar_orcamento", {**base, "p_motivo": ""}).execute()
+        else:
+            supabase.rpc("reabrir_orcamento", base).execute()
+    except APIError as e:
+        if "ESTOQUE_INSUFICIENTE" in (e.message or ""):
+            raise HTTPException(status_code=409, detail="Estoque insuficiente para reabrir este orçamento. Ajuste o estoque e tente de novo.")
+        if "OS_NAO_E_ORCAMENTO" in (e.message or "") or "OS_NAO_ESTA_RECUSADA" in (e.message or ""):
+            raise HTTPException(status_code=409, detail="O status da Ordem de Serviço mudou. Atualize a tela e tente de novo.")
+        raise
+    return {**os_atual, "status": novo_status}
+
+
+def recusar_vencidos() -> int:
+    """Varredura dos orçamentos com mais de 90 dias (função SQL recusar_orcamentos_vencidos). Devolve quantos recusou."""
+    resp = supabase.rpc("recusar_orcamentos_vencidos").execute()
+    return int(resp.data or 0)
+
+
 def _garantir_os_da_empresa(os_id: str, empresa_id: str):
     garantir_da_empresa("ordens_servico", os_id, empresa_id, "Ordem de Serviço")
 
 
-def _garantir_os_editavel(os_id: str, empresa_id: str) -> None:
+def _garantir_os_editavel(os_id: str, empresa_id: str, permitir_recusada: bool = False) -> None:
     os_res = supabase.table("ordens_servico").select("id, status").eq("id", os_id).eq("empresa_id", empresa_id).execute().data
     if not os_res:
         raise HTTPException(status_code=404, detail="Ordem de Serviço não encontrada.")
+    if os_res[0].get("status") == "ORCAMENTO_RECUSADO" and not permitir_recusada:
+        raise HTTPException(status_code=409, detail="Orçamento recusado não pode ser alterado. Reabra o orçamento.")
     if os_res[0].get("status") in ("FINALIZADO", "PAGO"):
         raise HTTPException(status_code=409, detail="Ordem de Serviço finalizada ou paga não pode ser alterada ou excluída.")
 
@@ -484,7 +517,7 @@ def remover_item(os_id: str, item_id: str, empresa_id: str, usuario: Optional[di
     return {"status": "sucesso", "detail": "Item removido e estornado (se aplicável)."}
 
 def deletar_os(os_id: str, empresa_id: str, motivo_exclusao: str):
-    _garantir_os_editavel(os_id, empresa_id)
+    _garantir_os_editavel(os_id, empresa_id, permitir_recusada=True)
     # Estorno, delete dos itens, delete da OS e audit_logs numa transação só (migrations/003_rpc_estoque.sql)
     try:
         supabase.rpc("deletar_os_com_estorno", {"p_os": os_id, "p_empresa": empresa_id, "p_motivo": motivo_exclusao}).execute()
