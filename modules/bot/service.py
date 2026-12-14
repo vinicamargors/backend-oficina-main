@@ -71,6 +71,9 @@ def identificar_mecanico(telefone: str):
     usuario = supabase.table("usuarios").select("id, empresa_id, nome").eq("telefone", tel_limpo).eq("ativo", True).execute().data
     if not usuario:
         raise HTTPException(status_code=403, detail="Telefone não autorizado ou inativo.")
+    # Mesmo número ativo em mais de uma oficina: recusa, em vez de agir na oficina errada.
+    if len({str(u["empresa_id"]) for u in usuario}) > 1:
+        raise HTTPException(status_code=403, detail="Este telefone está ativo em mais de uma oficina. Fale com a gestão para ajustar o cadastro.")
 
     _exigir_empresa_ativa(usuario[0]["empresa_id"])
     _exigir_recurso_bot(usuario[0]["empresa_id"], "bot_whatsapp")

@@ -29,19 +29,20 @@ COLUNAS_EQUIPE = "id, nome, email, telefone, cargo, ativo, bate_ponto, empresa_i
 def listar_equipe(empresa_id: str):
     return supabase.table("usuarios").select(COLUNAS_EQUIPE).eq("empresa_id", empresa_id).order("nome").execute().data
 
-def _garantir_telefone_unico(tel_limpo: Optional[str], usuario_id: Optional[str] = None) -> None:
+def _garantir_telefone_unico(tel_limpo: Optional[str], empresa_id: str, usuario_id: Optional[str] = None) -> None:
+    """Único dentro da oficina; o mesmo número pode existir em outra (o bot trata a ambiguidade)."""
     if not tel_limpo:
         return
-    existentes = supabase.table("usuarios").select("id").eq("telefone", tel_limpo).execute().data or []
+    existentes = supabase.table("usuarios").select("id").eq("empresa_id", str(empresa_id)).eq("telefone", tel_limpo).execute().data or []
     if any(str(r.get("id")) != str(usuario_id or "") for r in existentes):
-        raise HTTPException(status_code=409, detail="Este telefone já está cadastrado para outro usuário.")
+        raise HTTPException(status_code=409, detail="Este telefone já está cadastrado para outro usuário da sua oficina.")
 
 
 def criar_usuario(dados: UsuarioCreate, empresa_id: str):
     if dados.ativo:
         exigir_limite_funcionarios(empresa_id)
     tel_limpo = limpar_telefone(dados.telefone) or None
-    _garantir_telefone_unico(tel_limpo)
+    _garantir_telefone_unico(tel_limpo, empresa_id)
     try:
         user_auth = supabase_admin.auth.admin.create_user({
             "email": dados.email,
@@ -141,7 +142,7 @@ def atualizar_usuario(usuario_id: str, empresa_id: str, dados: UsuarioUpdate, ca
 
     if "telefone" in campos and campos["telefone"] is not None:
         tel_limpo = limpar_telefone(campos["telefone"]) or None
-        _garantir_telefone_unico(tel_limpo, usuario_id)
+        _garantir_telefone_unico(tel_limpo, empresa_id, usuario_id)
         campos["telefone"] = tel_limpo
 
     if not campos:
