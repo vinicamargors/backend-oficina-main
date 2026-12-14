@@ -56,3 +56,15 @@ class UsuarioEquipeResponse(BaseModel):
 class UsuarioResponse(UsuarioBase):
     id: UUID
     empresa_id: Optional[UUID] = None
+
+
+class ConviteCreate(BaseModel):
+    nome: str = Field(..., min_length=2, max_length=100)
+    email: Optional[EmailStr] = Field(None, max_length=255)
+    telefone: Optional[str] = None
+    cargo: Literal['DONO', 'MECANICO', 'ATENDENTE', 'FINANCEIRO']  # master nunca é convidado por link
+
+class ConviteAceitar(BaseModel):
+    nome: str = Field(..., min_length=2, max_length=100)
+    email: EmailStr = Field(..., max_length=255)
+    senha: str = Field(..., min_length=6)
