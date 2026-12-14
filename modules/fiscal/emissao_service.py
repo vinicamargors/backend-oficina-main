@@ -209,8 +209,10 @@ def precheck_emissao_os(empresa_id: str, os_id: str, usuario: Optional[dict] = N
     cep_oficina_end, _ = _extrair_cep_e_numero(emp.get("endereco"))
     if len(_digitos(emp.get("cnpj"))) != 14:
         pend_oficina.append("CNPJ da oficina")
-    if len(_digitos(cfg.get("cep") or cep_oficina_end)) != 8 or len(_digitos(cfg.get("cidade_ibge"))) != 7:
-        pend_oficina.append("Endereço fiscal completo da oficina (CEP)")
+    if len(_digitos(cfg.get("cep") or cep_oficina_end)) != 8:
+        pend_oficina.append("CEP da oficina")
+    if len(_digitos(cfg.get("cidade_ibge"))) != 7:
+        pend_oficina.append("Código IBGE do município da oficina (aba Fiscal e certificado: informe o CEP e salve)")
     if not _certificado_dispensado_sandbox() and not (cfg.get("certificado_validade") or cfg.get("certificado_titular")):
         pend_oficina.append("Certificado digital A1 (.pfx)")
 
