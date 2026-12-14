@@ -15,6 +15,7 @@ from modules.formas_pagamento import router as formas_pagamento_router
 from modules.clientes import router as clientes_router
 from modules.veiculos import router as veiculos_router
 from modules.os import router as os_router
+from modules.os import service as os_service
 from modules.estoque import router as estoque_router
 from modules.empresas import router as empresas_router
 from modules.usuarios import router as usuarios_router
@@ -44,14 +45,29 @@ async def _lifespan(_app: FastAPI):
             except asyncio.TimeoutError:
                 pass
 
-    tarefa = asyncio.create_task(_loop_avaliacoes())
+    async def _loop_orcamentos_vencidos():
+        while not parar.is_set():
+            try:
+                n = await asyncio.to_thread(os_service.recusar_vencidos)
+                if n:
+                    logging.getLogger("mecanify.os").info("Varredura de 90 dias: %s orçamento(s) recusado(s).", n)
+            except Exception as exc:
+                logging.getLogger("mecanify.os").warning("Falha na varredura de orçamentos vencidos: %r", exc)
+            try:
+                await asyncio.wait_for(parar.wait(), timeout=1800.0)
+            except asyncio.TimeoutError:
+                pass
+
+    tarefas = [asyncio.create_task(_loop_avaliacoes()), asyncio.create_task(_loop_orcamentos_vencidos())]
     try:
         yield
     finally:
         parar.set()
-        tarefa.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await tarefa
+        for tarefa in tarefas:
+            tarefa.cancel()
+        for tarefa in tarefas:
+            with contextlib.suppress(asyncio.CancelledError):
+                await tarefa
 
 
 app = FastAPI(title="Oficina API", description="Monólito Modular focado em eficiência", lifespan=_lifespan)

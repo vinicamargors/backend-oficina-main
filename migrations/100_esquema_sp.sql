@@ -218,7 +218,7 @@ CREATE TABLE public.ordens_servico (
   veiculo_id              uuid REFERENCES public.veiculos(id),
   mecanico_responsavel_id uuid REFERENCES public.usuarios(id),
   status                  text NOT NULL DEFAULT 'ORCAMENTO'
-                          CHECK (status IN ('ORCAMENTO','AGUARDANDO_PECA','EXECUCAO','FINALIZADO','PAGO')),
+                          CHECK (status IN ('ORCAMENTO','AGUARDANDO_PECA','EXECUCAO','FINALIZADO','PAGO','ORCAMENTO_RECUSADO')),
   total_pecas             numeric DEFAULT 0.00,
   total_mao_obra          numeric DEFAULT 0.00,
   total_terceirizados     numeric,
@@ -230,6 +230,7 @@ CREATE TABLE public.ordens_servico (
   descricao_problema      text,
   km_atual                integer,
   motivo_exclusao         text,
+  orcamento_desde         timestamptz,  -- migration 107: renovado ao reabrir orçamento recusado (regra dos 90 dias)
   numero                  integer NOT NULL,  -- migration 106: preenchido pelo trigger trg_numero_os
   updated_at              timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT ordens_servico_empresa_numero_key UNIQUE (empresa_id, numero)
