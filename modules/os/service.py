@@ -150,11 +150,18 @@ def _registrar_kardex_os(
         pass
 
 
+def _garantir_mecanico(mec_id, empresa_id: str, usuario: Optional[dict]) -> None:
+    # Master atua em qualquer empresa: pode se atribuir como responsável sem pertencer a ela.
+    if usuario and usuario.get("cargo") == "master" and mec_id and str(mec_id) == str(usuario.get("id")):
+        return
+    garantir_da_empresa("usuarios", mec_id, empresa_id, "Mecânico")
+
+
 def criar_os(dados: OSCreate, usuario: Optional[dict] = None):
     empresa_id = str(dados.empresa_id)
     garantir_da_empresa("clientes", dados.cliente_id, empresa_id, "Cliente")
     garantir_da_empresa("veiculos", dados.veiculo_id, empresa_id, "Veículo")
-    garantir_da_empresa("usuarios", dados.mecanico_responsavel_id, empresa_id, "Mecânico")
+    _garantir_mecanico(dados.mecanico_responsavel_id, empresa_id, usuario)
     os_aberta = supabase.table("ordens_servico").select("id, numero, data_abertura, status").eq("veiculo_id", str(dados.veiculo_id)).eq("status", "ORCAMENTO").eq("empresa_id", str(dados.empresa_id)).order("data_abertura", desc=True).execute()
     if os_aberta.data:
         orc_recente = os_aberta.data[0]
@@ -205,7 +212,7 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate, usuario: Optional
     if novo_status and novo_status != status_atual and "ORCAMENTO_RECUSADO" in (novo_status, status_atual):
         return _recusar_ou_reabrir(os_id, empresa_id, novo_status, usuario, os_atual)
 
-    garantir_da_empresa("usuarios", campos.get("mecanico_responsavel_id"), empresa_id, "Mecânico")
+    _garantir_mecanico(campos.get("mecanico_responsavel_id"), empresa_id, usuario)
 
     if campos.get("km_atual"):
         _sincronizar_km_veiculo(str(os_atual["veiculo_id"]), empresa_id, campos["km_atual"])
