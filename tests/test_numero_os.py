@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import integracao
+from tests.homologacao import client_admin
 
 MIGRATION = Path(__file__).resolve().parent.parent / "migrations" / "106_numero_os.sql"
 
@@ -33,17 +34,19 @@ def test_primeira_os_da_empresa_e_1(admin):
     try:
         os1 = _nova_os(admin, emp)
         assert os1["numero"] == 1
-    finally:
-        admin.table("ordens_servico").delete().eq("empresa_id", emp).execute()
+    finally:  # a empresa nova gera assinatura e audit_logs: sem apagar os dois, o delete da empresa viola a FK
+        for tabela in ("ordens_servico", "audit_logs", "assinaturas"):
+            admin.table(tabela).delete().eq("empresa_id", emp).execute()
         admin.table("empresas").delete().eq("id", emp).execute()
 
 
 @integracao
 def test_numeros_consecutivos_em_paralelo(admin, seed_ids):
     emp = seed_ids["a"]["empresa"]
+    criadas = []
     try:
-        with ThreadPoolExecutor(max_workers=10) as pool:
-            criadas = list(pool.map(lambda _: _nova_os(admin, emp), range(20)))
+        with ThreadPoolExecutor(max_workers=10) as pool:  # um client por chamada: o httpx compartilhado entre threads falha no Windows
+            criadas = list(pool.map(lambda _: _nova_os(client_admin(), emp), range(20)))
         numeros = sorted(o["numero"] for o in criadas)
         assert numeros == list(range(numeros[0], numeros[0] + 20))
     finally:
