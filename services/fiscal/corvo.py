@@ -327,7 +327,6 @@ class CorvoFiscalProvider(FiscalProvider):
 
         body = {
             "companyId": provider_id,
-            **({"externalId": payload["external_id"]} if payload.get("external_id") else {}),
             "customer": customer_body,
             "service": service_body,
             "amount": round(float(srv.get("amount") or payload.get("amount") or 0), 2),
@@ -384,7 +383,6 @@ class CorvoFiscalProvider(FiscalProvider):
         body = {
             "type": "nfe",
             "companyId": provider_id,
-            **({"externalId": payload["external_id"]} if payload.get("external_id") else {}),
             "recipient": recipient_body,
             "items": itens_corvo,
             "payments": [{"tPag": t_pag, "amount": round(total, 2)}],
