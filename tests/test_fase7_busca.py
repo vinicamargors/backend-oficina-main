@@ -143,3 +143,29 @@ def test_busca_acha_os_5999(api, token, seed_ids, admin):
     finally:
         for i in range(0, 6000, 500):
             admin.table("ordens_servico").delete().in_("id", ids[i:i + 500]).execute()
+
+
+@pytest.mark.parametrize("termo,esperado", [("21", 21), ("#021", 21), ("# 0021 ", 21), ("1", 1),
+                                            ("0", None), ("#", None), ("000", None), ("abc21", None), ("ABC1D23", None)])
+def test_numero_da_busca(termo, esperado):
+    assert os_service.numero_da_busca(termo) == esperado
+
+
+def test_busca_numerica_inclui_numero_eq(banco):
+    q, _ = banco
+    os_service.listar_os(EMP, search="#021")
+    (ou,) = q.achou("or_")
+    assert "numero.eq.21" in ou[1][0] and 'busca.ilike."%#021%"' in ou[1][0]
+
+
+def test_busca_texto_sem_numero_eq(banco):
+    q, _ = banco
+    os_service.listar_os(EMP, search="Marcos")
+    assert "numero.eq" not in q.achou("or_")[0][1][0]
+
+
+def test_listagem_seleciona_numero(banco):
+    q, _ = banco
+    os_service.listar_os(EMP)
+    os_service.listar_os(EMP, search="abc")
+    assert all("numero" in c[1][0] for c in q.achou("select"))

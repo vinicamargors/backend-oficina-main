@@ -182,6 +182,7 @@ def test_emissao_split_mock_plano_e_lastro():
     }
     os_row = {
         "id": os_id,
+        "numero": 21,
         "empresa_id": emp_id,
         "status": "FINALIZADO",
         "clientes": {

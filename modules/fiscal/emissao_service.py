@@ -424,7 +424,7 @@ def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: 
                 "service": {
                     "code": cfg.get("item_lista_servico") or "14.01",
                     "municipality_code": _digitos(cfg.get("cidade_ibge")),
-                    "description": f"Manutenção e reparação automotiva - {veic_label} (OS {os_id[:8]})",
+                    "description": f"Manutenção e reparação automotiva - {veic_label} (OS #0{os_row['numero']})",
                     "amount": valor_nfse,
                 },
             },

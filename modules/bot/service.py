@@ -121,13 +121,13 @@ def buscar_cliente_veiculo_cruzado(empresa_id: str, termo_busca: str):
 def buscar_historico_os_por_veiculo(empresa_id: str, veiculo_id: str):
     _exigir_empresa_ativa(empresa_id)
     return supabase.table("ordens_servico").select(
-        "id, status, total_geral, data_abertura, veiculos(placa, modelo), clientes(nome)"
+        "id, numero, status, total_geral, data_abertura, veiculos(placa, modelo), clientes(nome)"
     ).eq("empresa_id", empresa_id).eq("veiculo_id", veiculo_id).order("data_abertura", desc=True).execute().data
 
 def buscar_os_ativa_por_placa_cliente(empresa_id: str, termo_busca: str):
     _exigir_empresa_ativa(empresa_id)
     os_ativas = supabase.table("ordens_servico").select(
-        "id, status, total_geral, veiculos(placa, modelo), clientes(nome)"
+        "id, numero, status, total_geral, veiculos(placa, modelo), clientes(nome)"
     ).eq("empresa_id", empresa_id).in_("status", ["ORCAMENTO", "EXECUCAO", "AGUARDANDO_PECA"]).execute().data
 
     palavras = [p.lower() for p in termo_busca.split() if len(p) > 2]
@@ -157,9 +157,9 @@ def abrir_os(req: schemas.CriarOSRequest):
     garantir_da_empresa("clientes", req.cliente_id, req.empresa_id, "Cliente")
     garantir_da_empresa("veiculos", req.veiculo_id, req.empresa_id, "Veículo")
     garantir_da_empresa("usuarios", req.mecanico_id, req.empresa_id, "Mecânico")
-    os_aberta = supabase.table("ordens_servico").select("id").eq("veiculo_id", req.veiculo_id).eq("status", "ORCAMENTO").eq("empresa_id", req.empresa_id).execute().data
+    os_aberta = supabase.table("ordens_servico").select("id, numero").eq("veiculo_id", req.veiculo_id).eq("status", "ORCAMENTO").eq("empresa_id", req.empresa_id).execute().data
     if os_aberta:
-        return {"os_id": os_aberta[0]["id"]}
+        return {"os_id": os_aberta[0]["id"], "numero": os_aberta[0]["numero"]}
 
     nova_os = supabase.table("ordens_servico").insert({
         "empresa_id": req.empresa_id,
@@ -168,7 +168,7 @@ def abrir_os(req: schemas.CriarOSRequest):
         "mecanico_responsavel_id": req.mecanico_id,
         "status": "ORCAMENTO"
     }).execute().data[0]
-    return {"os_id": nova_os["id"]}
+    return {"os_id": nova_os["id"], "numero": nova_os["numero"]}
 
 async def executar_cadastro_rapido(req: schemas.CadastroRapidoRequest):
     _exigir_empresa_ativa(req.empresa_id)
@@ -183,9 +183,9 @@ async def executar_cadastro_rapido(req: schemas.CadastroRapidoRequest):
         cliente_id = veiculo_existente[0]["cliente_id"]
         modelo_completo = veiculo_existente[0]["modelo"]
 
-        os_aberta = supabase.table("ordens_servico").select("id").eq("veiculo_id", veiculo_id).eq("status", "ORCAMENTO").eq("empresa_id", req.empresa_id).execute().data
+        os_aberta = supabase.table("ordens_servico").select("id, numero").eq("veiculo_id", veiculo_id).eq("status", "ORCAMENTO").eq("empresa_id", req.empresa_id).execute().data
         if os_aberta:
-            return {"os_id": os_aberta[0]["id"], "modelo_veiculo": modelo_completo}
+            return {"os_id": os_aberta[0]["id"], "numero": os_aberta[0]["numero"], "modelo_veiculo": modelo_completo}
     else:
         cliente_db = supabase.table("clientes").insert({
             "empresa_id": req.empresa_id,
@@ -216,7 +216,7 @@ async def executar_cadastro_rapido(req: schemas.CadastroRapidoRequest):
         "status": "ORCAMENTO"
     }).execute().data[0]
 
-    return {"os_id": nova_os["id"], "modelo_veiculo": modelo_completo}
+    return {"os_id": nova_os["id"], "numero": nova_os["numero"], "modelo_veiculo": modelo_completo}
 
 def atualizar_dados_os(req: schemas.AtualizarOSRequest):
     os_res = supabase.table("ordens_servico").select("empresa_id").eq("id", req.os_id).execute().data
