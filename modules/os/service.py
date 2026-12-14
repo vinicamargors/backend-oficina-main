@@ -11,6 +11,13 @@ from .schemas import OSCreate, OSUpdate, OSItemCreate, OSItemUpdate
 from .historico import ROTULO_STATUS, listar_historico, registrar_historico
 
 
+def numero_da_busca(termo: str) -> Optional[int]:
+    """Número da OS digitado na busca: só dígitos (aceita # e espaços); 0 não é número."""
+    t = termo.replace("#", "").replace(" ", "")
+    # ASCII e até o teto do integer do Postgres: "²" faria int() estourar e 99999999999 daria erro no banco
+    return int(t) if t.isascii() and t.isdigit() and 0 < int(t) <= 2147483647 else None
+
+
 def listar_os(
     empresa_id: str,
     status: str = None,
@@ -29,17 +36,21 @@ def listar_os(
     busca = bool(search and search.strip())
     if busca:
         query = supabase.table("os_busca").select(
-            "id, cliente_id, veiculo_id, km_atual, status, data_abertura, total_geral, descricao_problema, cliente_nome, cliente_telefone, veiculo_placa, veiculo_modelo",
+            "id, numero, cliente_id, veiculo_id, km_atual, status, data_abertura, total_geral, descricao_problema, cliente_nome, cliente_telefone, veiculo_placa, veiculo_modelo",
             count="exact")
         termo = search.strip()
         alfanum = "".join(c for c in termo if c.isalnum())
         pares = [("busca", termo)]
         if len(alfanum) >= 2 and alfanum != termo:
             pares.append(("placa_limpa", alfanum))  # "abc-1234" acha a placa gravada como ABC1234
-        query = query.or_(or_ilike(*pares))
+        filtro = or_ilike(*pares)
+        numero = numero_da_busca(termo)
+        if numero:  # "#021", "21" e "0021" caem em numero = 21, além da busca textual
+            filtro += f",numero.eq.{numero}"
+        query = query.or_(filtro)
     else:
         query = supabase.table("ordens_servico").select(
-            "id, cliente_id, veiculo_id, km_atual, status, data_abertura, total_geral, descricao_problema, clientes(nome, telefone), veiculos(placa, modelo)",
+            "id, numero, cliente_id, veiculo_id, km_atual, status, data_abertura, total_geral, descricao_problema, clientes(nome, telefone), veiculos(placa, modelo)",
             count="exact")
     query = query.eq("empresa_id", empresa_id)
 
@@ -143,7 +154,7 @@ def criar_os(dados: OSCreate, usuario: Optional[dict] = None):
     garantir_da_empresa("clientes", dados.cliente_id, empresa_id, "Cliente")
     garantir_da_empresa("veiculos", dados.veiculo_id, empresa_id, "Veículo")
     garantir_da_empresa("usuarios", dados.mecanico_responsavel_id, empresa_id, "Mecânico")
-    os_aberta = supabase.table("ordens_servico").select("id, data_abertura, status").eq("veiculo_id", str(dados.veiculo_id)).eq("status", "ORCAMENTO").eq("empresa_id", str(dados.empresa_id)).order("data_abertura", desc=True).execute()
+    os_aberta = supabase.table("ordens_servico").select("id, numero, data_abertura, status").eq("veiculo_id", str(dados.veiculo_id)).eq("status", "ORCAMENTO").eq("empresa_id", str(dados.empresa_id)).order("data_abertura", desc=True).execute()
     if os_aberta.data:
         orc_recente = os_aberta.data[0]
         abertura_str = orc_recente.get("data_abertura")

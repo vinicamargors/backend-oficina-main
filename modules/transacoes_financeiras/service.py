@@ -2,6 +2,7 @@ from datetime import date, datetime
 from fastapi import HTTPException
 from core.database import supabase
 from core.tempo import agora_br
+from core.consulta import todas
 from .schemas import TransacaoCreate, TransacaoUpdate, TransacaoLiquidar
 
 def listar_transacoes(
@@ -22,13 +23,27 @@ def listar_transacoes(
         query = query.eq("tipo", tipo.upper())
     if status:
         query = query.eq("status", status.upper())
-    if data_inicial:
-        query = query.gte("data_vencimento", data_inicial)
-    if data_final:
-        query = query.lte("data_vencimento", data_final)
+    if data_inicial or data_final:
+        try:
+            data_inicial = date.fromisoformat(data_inicial).isoformat() if data_inicial else None
+            data_final = date.fromisoformat(data_final).isoformat() if data_final else None
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Informe datas válidas no formato AAAA-MM-DD.")
 
-    res = query.execute()
-    transacoes = res.data or []
+        def faixa(coluna):
+            condicoes = []
+            if data_inicial:
+                condicoes.append(f"{coluna}.gte.{data_inicial}")
+            if data_final:
+                condicoes.append(f"{coluna}.lte.{data_final}")
+            return ",".join(condicoes)
+
+        query = query.or_(
+            f"and(status.eq.LIQUIDADO,{faixa('data_liquidacao')}),"
+            f"and(status.neq.LIQUIDADO,{faixa('data_vencimento')})"
+        )
+
+    transacoes = todas(query)
 
     hoje = agora_br().date().isoformat()
     total_despesas_pagas = 0.0

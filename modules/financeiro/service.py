@@ -9,13 +9,19 @@ def _utc(naive_br: datetime) -> str:
     return naive_br.replace(tzinfo=FUSO_BR).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _no_periodo(query, ini: datetime = None, fim: datetime = None):
-    """Período no banco. A data da OS é data_fechamento ou, se vazia, data_abertura; ini/fim são relógio de Brasília."""
+def _no_periodo(query, ini: datetime = None, fim: datetime = None, por_pagamento: bool = False):
+    """Filtra por pagamento quando solicitado, ou por fechamento/abertura para produção."""
     if ini is None and fim is None:
         return query
     def faixa(col):
         p = ([f"{col}.gte.{_utc(ini)}"] if ini else []) + ([f"{col}.lte.{_utc(fim)}"] if fim else [])
         return ",".join(p)
+    if por_pagamento:
+        return query.or_(
+            f"and(status.eq.PAGO,{faixa('pago_em')}),"
+            f"and(status.neq.PAGO,{faixa('data_fechamento')}),"
+            f"and(status.neq.PAGO,data_fechamento.is.null,{faixa('data_abertura')})"
+        )
     return query.or_(f"and({faixa('data_fechamento')}),and(data_fechamento.is.null,{faixa('data_abertura')})")
 
 def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_final: str = None):
@@ -27,14 +33,14 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
 
     def buscar(ini, fim, status=None):
         q = supabase.table("ordens_servico").select(
-            "status, total_geral, lucro_estimado, data_abertura, data_fechamento, os_itens(tipo, quantidade, venda_unitario, custo_unitario)"
+            "status, total_geral, lucro_estimado, data_abertura, data_fechamento, pago_em, os_itens(tipo, quantidade, venda_unitario, custo_unitario)"
         ).eq("empresa_id", empresa_id).order("id")
         if status:
             q = q.in_("status", status)
-        return todas(_no_periodo(q, ini, fim))
+        return todas(_no_periodo(q, ini, fim, por_pagamento=True))
 
     os_data = buscar(*periodo)
-    # O gráfico dos 6 meses ignora o filtro de período: busca só PAGO/FINALIZADO dos últimos 6 meses.
+    # O gráfico dos 6 meses ignora o filtro de período.
     mes_ini = hoje.replace(day=1)
     for _ in range(5):
         mes_ini = (mes_ini - timedelta(days=1)).replace(day=1)
@@ -50,7 +56,7 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
     hist_map = defaultdict(lambda: [0.0, 0.0])
 
     for os in os_hist:  # histórico: independe do período
-        raw_date = os.get("data_fechamento") or os.get("data_abertura")
+        raw_date = os.get("pago_em") if os.get("status") == "PAGO" else None
         if not raw_date:
             continue
         dt_os = para_br(raw_date)
@@ -63,11 +69,10 @@ def obter_dados_financeiros(empresa_id: str, data_inicial: str = None, data_fina
         total = float(os.get("total_geral") or 0.0)
         lucro = float(os.get("lucro_estimado") or 0.0)
 
-        raw_date = os.get("data_fechamento") or os.get("data_abertura")
+        raw_date = os.get("pago_em") if status == "PAGO" else (os.get("data_fechamento") or os.get("data_abertura"))
         if not raw_date:
             continue
 
-        dt_os = para_br(raw_date)
         is_pago_real = status == "PAGO"
 
         if is_pago_real:

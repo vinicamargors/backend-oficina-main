@@ -42,6 +42,7 @@ class OSDossieResponse(BaseModel):
 
 class OSListResponse(BaseModel):
     id: UUID
+    numero: Optional[int] = None
     cliente_id: Optional[UUID] = None
     veiculo_id: Optional[UUID] = None
     km_atual: Optional[int] = None

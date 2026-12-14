@@ -55,6 +55,8 @@ class _Banco:
         v = r.get(col)
         if op == "is": return v is None
         if v is None: return False
+        if op == "eq": return v == val[0]
+        if op == "neq": return v != val[0]
         return _ts(v) >= _ts(val[0]) if op == "gte" else _ts(v) <= _ts(val[0])
     def range(self, ini, fim):
         self.ini, self.fim = ini, fim; return self
@@ -64,7 +66,8 @@ class _Banco:
 
 def _os(status, total, lucro, abertura, fechamento=None, emp=E):
     return {"empresa_id": emp, "status": status, "total_geral": total, "lucro_estimado": lucro,
-            "data_abertura": abertura, "data_fechamento": fechamento}
+            "data_abertura": abertura, "data_fechamento": fechamento,
+            "pago_em": (fechamento or abertura) if status == "PAGO" else None}
 
 
 LINHAS = [
@@ -124,6 +127,17 @@ def test_dre_custo_informado_e_venda_sem_custo(monkeypatch):
     monkeypatch.setattr(fin, "agora_br", lambda: HOJE)
     resultado = fin.obter_dados_financeiros(E)
     assert (resultado["faturamento_pago"], resultado["lucro_realizado"], resultado["custo_informado"], resultado["vendas_sem_custo"]) == (470, 210, 60, 200)
+
+
+def test_os_paga_no_mes_do_recebimento(monkeypatch):
+    ordem = _os("PAGO", 500, 200, "2026-11-01T12:00:00Z", "2026-11-15T12:00:00Z")
+    ordem["pago_em"] = "2026-12-05T12:00:00Z"
+    monkeypatch.setattr(fin, "supabase", _Banco([ordem]))
+    monkeypatch.setattr(fin, "agora_br", lambda: HOJE)
+    novembro = fin.obter_dados_financeiros(E, "2026-11-01", "2026-11-30")
+    dezembro = fin.obter_dados_financeiros(E, "2026-12-01", "2026-12-31")
+    assert novembro["faturamento_pago"] == 0
+    assert dezembro["faturamento_pago"] == 500
 
 
 @pytest.mark.cenario("F7-F3", "Histórico de 6 meses não depende do período filtrado")

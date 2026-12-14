@@ -31,6 +31,7 @@ CREATE TABLE public.empresas (
   observacoes_os text,
   ativo         boolean NOT NULL DEFAULT true,
   empresa_teste boolean NOT NULL DEFAULT false,
+  proximo_numero_os integer NOT NULL DEFAULT 1,  -- migration 106
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
@@ -229,8 +230,23 @@ CREATE TABLE public.ordens_servico (
   descricao_problema      text,
   km_atual                integer,
   motivo_exclusao         text,
-  updated_at              timestamptz NOT NULL DEFAULT now()
+  numero                  integer NOT NULL,  -- migration 106: preenchido pelo trigger trg_numero_os
+  updated_at              timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT ordens_servico_empresa_numero_key UNIQUE (empresa_id, numero)
 );
+
+CREATE OR REPLACE FUNCTION public.atribuir_numero_os() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = public
+AS $$
+BEGIN
+  UPDATE public.empresas SET proximo_numero_os = proximo_numero_os + 1
+   WHERE id = NEW.empresa_id
+  RETURNING proximo_numero_os - 1 INTO NEW.numero;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.atribuir_numero_os() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER trg_numero_os BEFORE INSERT ON public.ordens_servico
+  FOR EACH ROW EXECUTE FUNCTION public.atribuir_numero_os();
 CREATE INDEX idx_os_empresa_status_data ON public.ordens_servico (empresa_id, status, data_abertura);
 CREATE INDEX idx_os_cliente ON public.ordens_servico (cliente_id);
 CREATE INDEX idx_os_veiculo ON public.ordens_servico (veiculo_id);
@@ -437,7 +453,8 @@ SELECT o.id, o.empresa_id, o.cliente_id, o.veiculo_id, o.km_atual, o.status, o.d
        c.nome AS cliente_nome, c.telefone AS cliente_telefone,
        v.placa AS veiculo_placa, v.modelo AS veiculo_modelo,
        concat_ws(' ', c.nome, v.placa, v.modelo, o.id::text, o.descricao_problema) AS busca,
-       regexp_replace(coalesce(v.placa, ''), '[^a-zA-Z0-9]', '', 'g') AS placa_limpa
+       regexp_replace(coalesce(v.placa, ''), '[^a-zA-Z0-9]', '', 'g') AS placa_limpa,
+       o.numero
   FROM public.ordens_servico o
   LEFT JOIN public.clientes c ON c.id = o.cliente_id
   LEFT JOIN public.veiculos v ON v.id = o.veiculo_id;
