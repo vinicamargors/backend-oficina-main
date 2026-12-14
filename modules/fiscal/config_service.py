@@ -105,13 +105,28 @@ def _certificado_dispensado_sandbox() -> bool:
         return False
 
 
+def _ambiente_real() -> str:
+    try:
+        return obter_provedor_fiscal().ambiente
+    except Exception:
+        return "HOMOLOGACAO"
+
+
+def certificado_valido_no_ambiente(cfg: dict[str, Any]) -> bool:
+    """Certificado e empresa na Corvo são separados por ambiente: ao trocar a chave (teste <-> produção) o enviado deixa de valer."""
+    if _certificado_dispensado_sandbox():
+        return True
+    tem = bool(cfg.get("certificado_validade") or cfg.get("certificado_titular"))
+    return tem and (cfg.get("fiscal_ambiente") or "HOMOLOGACAO") == _ambiente_real()
+
+
 def _formatar_resposta_config(emp: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     cert_validade = cfg.get("certificado_validade")
-    tem_certificado = bool(cert_validade or cfg.get("certificado_titular"))
+    tem_certificado = bool(cert_validade or cfg.get("certificado_titular")) and certificado_valido_no_ambiente(cfg)
     cep_end, num_end = _extrair_cep_e_numero(emp.get("endereco"))
     cep_atual = cfg.get("cep") or cep_end
     num_atual = cfg.get("numero_endereco") or num_end
-    cert_ok = tem_certificado or _certificado_dispensado_sandbox()
+    cert_ok = certificado_valido_no_ambiente(cfg)
     return {
         "empresa_id": emp["id"],
         "nome_fantasia": emp.get("nome_fantasia") or "",
@@ -135,7 +150,8 @@ def _formatar_resposta_config(emp: dict[str, Any], cfg: dict[str, Any]) -> dict[
         "proximo_numero_nfse": cfg.get("proximo_numero_nfse") or 1,
         "fiscal_provider": cfg.get("fiscal_provider") or "corvo",
         "fiscal_provider_id": cfg.get("fiscal_provider_id"),
-        "fiscal_ambiente": cfg.get("fiscal_ambiente") or "HOMOLOGACAO",
+        "fiscal_ambiente": _ambiente_real(),
+        "aliquota_simples": cfg.get("aliquota_simples"),
         "certificado_ativo": tem_certificado,
         "certificado_validade": cert_validade,
         "certificado_titular": cfg.get("certificado_titular"),
@@ -171,6 +187,7 @@ def _sincronizar_emitente_no_provedor(emp: dict[str, Any], cfg: dict[str, Any]) 
         regime_tributario=int(cfg.get("regime_tributario") or 1),
         serie_nfe=int(cfg.get("serie_nfe") or 1),
         empresa_id=str(emp["id"]),
+        aliquota_simples=cfg.get("aliquota_simples"),
         endereco={
             "zip_code": cep_atual,
             "street": cfg.get("logradouro") or "",
@@ -186,11 +203,28 @@ def _sincronizar_emitente_no_provedor(emp: dict[str, Any], cfg: dict[str, Any]) 
     if provider_id_atual and cfg.get("fiscal_provider") and cfg.get("fiscal_provider") != provider.nome:
         # Se mudou de provedor (ex: mock -> corvo), força novo cadastro no provedor ativo
         provider_id_atual = None
+    ambiente = provider.ambiente
+    # Só a Corvo tem ambientes reais: o mock (fallback sem chave) nunca invalida nem regrava o estado da Corvo.
+    trocou_ambiente = (
+        provider.nome == "corvo"
+        and bool(cfg.get("fiscal_provider_id") or cfg.get("certificado_titular") or cfg.get("certificado_validade"))
+        and (cfg.get("fiscal_ambiente") or "HOMOLOGACAO") != ambiente
+    )
+    if trocou_ambiente:
+        # fiscal_ambiente guarda o ambiente em que o fiscal_provider_id foi criado; empresa e certificado não valem no outro.
+        provider_id_atual = None
     provider_id = provider.cadastrar_ou_atualizar_emitente(payload, provider_id_atual)
-    if provider_id and (provider_id != cfg.get("fiscal_provider_id") or cfg.get("fiscal_provider") != provider.nome):
-        supabase.table("configuracoes_empresa").update(
-            {"fiscal_provider": provider.nome, "fiscal_provider_id": provider_id}
-        ).eq("empresa_id", emp["id"]).execute()
+    if provider_id and (
+        provider_id != cfg.get("fiscal_provider_id")
+        or cfg.get("fiscal_provider") != provider.nome
+        or (provider.nome == "corvo" and (cfg.get("fiscal_ambiente") or "HOMOLOGACAO") != ambiente)
+    ):
+        upd: dict[str, Any] = {"fiscal_provider": provider.nome, "fiscal_provider_id": provider_id}
+        if provider.nome == "corvo":
+            upd["fiscal_ambiente"] = ambiente
+        if trocou_ambiente:
+            upd.update({"certificado_titular": None, "certificado_validade": None})
+        supabase.table("configuracoes_empresa").update(upd).eq("empresa_id", emp["id"]).execute()
     return provider_id
 
 
@@ -201,8 +235,7 @@ def atualizar_config_fiscal(
 ) -> dict[str, Any]:
     emp, cfg = _carregar_empresa_e_config(empresa_id)
     campos = dados.model_dump(exclude_unset=True, mode="json")
-    if not usuario or usuario.get("cargo") != "master":
-        campos.pop("fiscal_ambiente", None)
+    campos.pop("fiscal_ambiente", None)  # definido pela chave da Corvo, não pelo usuário
     if "cep" in campos and campos["cep"]:
         campos["cep"] = _limpar_digitos(campos["cep"])
     if "cidade_ibge" in campos and campos["cidade_ibge"]:
@@ -239,6 +272,7 @@ def enviar_certificado_a1(empresa_id: str, pfx_bytes: bytes, senha: str) -> dict
         "certificado_titular": meta.get("titular") or "Certificado A1",
         "certificado_validade": meta.get("validade"),
         "fiscal_provider": provider.nome,
+        **({"fiscal_ambiente": provider.ambiente} if provider.nome == "corvo" else {}),
         **({"fiscal_provider_id": provider_id} if provider_id else {}),
     }
     if cfg.get("id"):
