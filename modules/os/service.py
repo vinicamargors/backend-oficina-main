@@ -195,12 +195,12 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate, usuario: Optional
     novo_status = campos.get("status")
     if status_atual == "PAGO":
         raise HTTPException(status_code=409, detail="Ordem de Serviço paga não pode ser alterada.")
+    if usuario and usuario.get("cargo") == "MECANICO" and novo_status == "PAGO":
+        raise HTTPException(status_code=403, detail="Mecânico não tem permissão para marcar OS como paga.")
     if novo_status:
         validar_transicao(status_atual, novo_status)
     if status_atual == "ORCAMENTO_RECUSADO" and novo_status != "ORCAMENTO":
         raise HTTPException(status_code=409, detail="Orçamento recusado não pode ser alterado. Reabra o orçamento.")
-    if usuario and usuario.get("cargo") == "MECANICO" and novo_status == "PAGO":
-        raise HTTPException(status_code=403, detail="Mecânico não tem permissão para marcar OS como paga.")
 
     if novo_status and novo_status != status_atual and "ORCAMENTO_RECUSADO" in (novo_status, status_atual):
         return _recusar_ou_reabrir(os_id, empresa_id, novo_status, usuario, os_atual)
