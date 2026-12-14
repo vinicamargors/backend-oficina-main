@@ -55,6 +55,15 @@ def _normalizar_codigo_servico_6d(codigo: Optional[str]) -> str:
     return "140101"
 
 
+def chave_corvo() -> str:
+    """CORVO_API_KEY explícita; senão produção (se preenchida); senão homologação."""
+    for nome in ("CORVO_API_KEY", "CORVO_KEY_PROD", "CORVO_KEY_HOMOL"):
+        v = os.getenv(nome, "").strip()
+        if v:
+            return v
+    return ""
+
+
 class CorvoFiscalProvider(FiscalProvider):
     nome = "corvo"
 
@@ -64,7 +73,7 @@ class CorvoFiscalProvider(FiscalProvider):
         webhook_secret: Optional[str] = None,
         base_url: Optional[str] = None,
     ):
-        self.api_key = (api_key if api_key is not None else os.getenv("CORVO_API_KEY", "")).strip()
+        self.api_key = (api_key if api_key is not None else chave_corvo()).strip()
         self.webhook_secret = (
             webhook_secret if webhook_secret is not None else os.getenv("CORVO_WEBHOOK_SECRET", "")
         ).strip()

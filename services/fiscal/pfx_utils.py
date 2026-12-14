@@ -32,8 +32,9 @@ def ler_metadados_pfx(pfx_bytes: bytes, senha: str, cnpj_esperado: str | None = 
     if validade_dt < datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="Este certificado digital A1 está vencido. Envie um certificado válido.")
 
-    match_cnpj = re.search(r"(\d{14})", re.sub(r"\D", "", titular))
-    cnpj_cert = match_cnpj.group(1) if match_cnpj else None
+    # ICP-Brasil: o CNPJ vem após ":" no CN; fora disso, 14 dígitos exatos (sem juntar números do nome).
+    m = re.search(r":\s*(\d{14})\b", titular) or re.search(r"(?<!\d)(\d{14})(?!\d)", titular)
+    cnpj_cert = m.group(1) if m else None
     cnpj_oficina = re.sub(r"\D", "", cnpj_esperado or "")
     if cnpj_cert and len(cnpj_oficina) == 14 and cnpj_cert != cnpj_oficina:
         raise HTTPException(
