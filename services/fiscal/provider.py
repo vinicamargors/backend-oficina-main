@@ -17,6 +17,8 @@ class EmitentePayload:
     serie_nfe: int = 1
     empresa_id: Optional[str] = None
     aliquota_simples: Optional[float] = None
+    # IDs de company da Corvo já vinculados a OUTRAS oficinas: nunca adotar por CNPJ.
+    ids_em_uso: frozenset = frozenset()
 
 
 @dataclass
