@@ -168,7 +168,7 @@ def importar_xml(
         )
     except APIError as e:
         if e.code == "23505":
-            raise HTTPException(status_code=409, detail="Esta nota fiscal (XML) já foi importada anteriormente.")
+            raise HTTPException(status_code=409, detail="Esta nota fiscal já foi importada anteriormente (mesma chave de acesso).")
         raise
 
     nota_entrada = ne_res.data[0]
@@ -177,114 +177,140 @@ def importar_xml(
     itens_os_criados: list[dict[str, Any]] = []
     estoque_atualizado = 0
 
-    for it in selecionados:
-        cat = normalizar_categoria(it.categoria or "PECAS")
-        est_id = str(it.estoque_id_vinculado) if it.estoque_id_vinculado else None
+    try:
+        for it in selecionados:
+            estoque_atualizado += _importar_item(empresa_id, req, it, nota_id, os_id, usuario, itens_os_criados)
+    except Exception:
+        if estoque_atualizado == 0:
+            # Nada entrou: libera a chave para o usuário corrigir e reenviar (senão daria 409 "já importada").
+            supabase.table("notas_entrada").delete().eq("id", nota_id).eq("empresa_id", empresa_id).execute()
+        raise
 
-        if est_id:
-            est_rows = (
-                supabase.table("estoque")
-                .select("id")
-                .eq("id", est_id)
-                .eq("empresa_id", empresa_id)
-                .limit(1)
-                .execute()
-                .data
-                or []
-            )
-            if not est_rows:
-                raise HTTPException(status_code=404, detail=f"Peça vinculada '{it.nome}' não encontrada no estoque.")
-            supabase.table("estoque").update(
+    return _concluir_importacao(empresa_id, req, nota_id, os_id, usuario, itens_os_criados, estoque_atualizado)
+
+
+def _peca_existente(empresa_id: str, it) -> Optional[str]:
+    """Nota digitada (sem XML): reaproveita a peça já cadastrada pelo código, senão pelo nome exato."""
+    q = supabase.table("estoque").select("id").eq("empresa_id", empresa_id)
+    if it.codigo and it.codigo.strip():
+        rows = q.eq("codigo", it.codigo.strip()).limit(2).execute().data or []
+    else:
+        rows = q.ilike("nome", it.nome.strip().replace("%", r"\%").replace("_", r"\_")).limit(2).execute().data or []
+    return str(rows[0]["id"]) if len(rows) == 1 else None
+
+
+def _importar_item(empresa_id, req, it, nota_id, os_id, usuario, itens_os_criados) -> int:
+    cat = normalizar_categoria(it.categoria or "PECAS")
+    est_id = str(it.estoque_id_vinculado) if it.estoque_id_vinculado else None
+    if not est_id and not req.xml_conteudo:
+        est_id = _peca_existente(empresa_id, it)
+
+    if est_id:
+        est_rows = (
+            supabase.table("estoque")
+            .select("id")
+            .eq("id", est_id)
+            .eq("empresa_id", empresa_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if not est_rows:
+            raise HTTPException(status_code=404, detail=f"Peça vinculada '{it.nome}' não encontrada no estoque.")
+        supabase.table("estoque").update(
+            {
+                "custo": round(float(it.custo_unitario), 2),
+                "venda": round(float(it.venda_unitario), 2),
+                "ncm": it.ncm,
+                "cest": it.cest,
+                "cfop_padrao": it.cfop or "5405",
+                "csosn_cst": it.csosn_cst or "500",
+                "origem": it.origem,
+                "unidade": (it.unidade or "UN")[:6].upper(),
+                **({"ean": it.ean} if it.ean else {}),
+                "ultima_nota_entrada_id": nota_id,
+            }
+        ).eq("id", est_id).eq("empresa_id", empresa_id).execute()
+        if not os_id and int(it.quantidade) > 0:
+            devolver_estoque(est_id, empresa_id, int(it.quantidade))
+    else:
+        min_alerta = 0 if os_id else (it.minimo_alerta if it.minimo_alerta is not None else 5)
+        qtd_inicial = 0 if os_id else int(it.quantidade)
+        criado = (
+            supabase.table("estoque")
+            .insert(
                 {
+                    "empresa_id": empresa_id,
+                    "nome": it.nome.strip()[:200],
+                    "categoria": cat,
+                    "quantidade": qtd_inicial,
                     "custo": round(float(it.custo_unitario), 2),
                     "venda": round(float(it.venda_unitario), 2),
+                    "minimo_alerta": min_alerta,
+                    "codigo": it.codigo,
                     "ncm": it.ncm,
                     "cest": it.cest,
                     "cfop_padrao": it.cfop or "5405",
                     "csosn_cst": it.csosn_cst or "500",
                     "origem": it.origem,
                     "unidade": (it.unidade or "UN")[:6].upper(),
-                    **({"ean": it.ean} if it.ean else {}),
+                    "ean": it.ean,
                     "ultima_nota_entrada_id": nota_id,
                 }
-            ).eq("id", est_id).eq("empresa_id", empresa_id).execute()
-            if not os_id and int(it.quantidade) > 0:
-                devolver_estoque(est_id, empresa_id, int(it.quantidade))
-        else:
-            min_alerta = 0 if os_id else (it.minimo_alerta if it.minimo_alerta is not None else 5)
-            qtd_inicial = 0 if os_id else int(it.quantidade)
-            criado = (
-                supabase.table("estoque")
-                .insert(
-                    {
-                        "empresa_id": empresa_id,
-                        "nome": it.nome.strip()[:200],
-                        "categoria": cat,
-                        "quantidade": qtd_inicial,
-                        "custo": round(float(it.custo_unitario), 2),
-                        "venda": round(float(it.venda_unitario), 2),
-                        "minimo_alerta": min_alerta,
-                        "codigo": it.codigo,
-                        "ncm": it.ncm,
-                        "cest": it.cest,
-                        "cfop_padrao": it.cfop or "5405",
-                        "csosn_cst": it.csosn_cst or "500",
-                        "origem": it.origem,
-                        "unidade": (it.unidade or "UN")[:6].upper(),
-                        "ean": it.ean,
-                        "ultima_nota_entrada_id": nota_id,
-                    }
-                )
-                .execute()
-                .data[0]
             )
-            est_id = criado["id"]
+            .execute()
+            .data[0]
+        )
+        est_id = criado["id"]
 
-        estoque_atualizado += 1
+    _registrar_movimentacao(
+        empresa_id=empresa_id,
+        estoque_id=est_id,
+        tipo="ENTRADA_NFE",
+        quantidade=int(it.quantidade),
+        custo_unitario=round(float(it.custo_unitario), 2),
+        nota_entrada_id=nota_id,
+        os_id=os_id,
+        usuario=usuario,
+        observacao=f"NF-e entrada #{req.numero} ({req.fornecedor_nome[:60]})",
+    )
+
+    if os_id:
+        os_item = (
+            supabase.table("os_itens")
+            .insert(
+                {
+                    "empresa_id": empresa_id,
+                    "os_id": os_id,
+                    "estoque_id": est_id,
+                    "tipo": "PECA",
+                    "nome_item": it.nome.strip()[:200],
+                    "quantidade": int(it.quantidade),
+                    "custo_unitario": round(float(it.custo_unitario), 2),
+                    "venda_unitario": round(float(it.venda_unitario), 2),
+                }
+            )
+            .execute()
+            .data[0]
+        )
+        itens_os_criados.append(os_item)
         _registrar_movimentacao(
             empresa_id=empresa_id,
             estoque_id=est_id,
-            tipo="ENTRADA_NFE",
-            quantidade=int(it.quantidade),
+            tipo="SAIDA_OS",
+            quantidade=-int(it.quantidade),
             custo_unitario=round(float(it.custo_unitario), 2),
             nota_entrada_id=nota_id,
             os_id=os_id,
+            os_item_id=os_item["id"],
             usuario=usuario,
-            observacao=f"NF-e entrada #{req.numero} ({req.fornecedor_nome[:60]})",
+            observacao=f"Cross-docking NF-e #{req.numero}",
         )
+    return 1
 
-        if os_id:
-            os_item = (
-                supabase.table("os_itens")
-                .insert(
-                    {
-                        "empresa_id": empresa_id,
-                        "os_id": os_id,
-                        "estoque_id": est_id,
-                        "tipo": "PECA",
-                        "nome_item": it.nome.strip()[:200],
-                        "quantidade": int(it.quantidade),
-                        "custo_unitario": round(float(it.custo_unitario), 2),
-                        "venda_unitario": round(float(it.venda_unitario), 2),
-                    }
-                )
-                .execute()
-                .data[0]
-            )
-            itens_os_criados.append(os_item)
-            _registrar_movimentacao(
-                empresa_id=empresa_id,
-                estoque_id=est_id,
-                tipo="SAIDA_OS",
-                quantidade=-int(it.quantidade),
-                custo_unitario=round(float(it.custo_unitario), 2),
-                nota_entrada_id=nota_id,
-                os_id=os_id,
-                os_item_id=os_item["id"],
-                usuario=usuario,
-                observacao=f"Cross-docking NF-e #{req.numero}",
-            )
 
+def _concluir_importacao(empresa_id, req, nota_id, os_id, usuario, itens_os_criados, estoque_atualizado) -> dict[str, Any]:
     if os_id:
         from modules.os.service import recalcular_totais_os
 

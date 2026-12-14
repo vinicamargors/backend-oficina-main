@@ -166,7 +166,7 @@ def test_x880_e_f8dc_bot_telefone_vazio_e_ponto_almoco():
 def test_f02a_schemas_limites_xml_e_migration_104():
     with pytest.raises(ValidationError):
         XmlImportarRequest(
-            chave_acesso="1" * 44,
+            chave_acesso="35241211222333000181550010000000011000000006",
             numero="1",
             fornecedor_cnpj="12345678000190",
             fornecedor_nome="F",

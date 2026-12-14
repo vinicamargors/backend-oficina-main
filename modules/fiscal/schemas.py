@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class FiscalConfigUpdate(BaseModel):
@@ -95,3 +95,29 @@ class XmlImportarRequest(BaseModel):
     valor_total: float = 0.0
     xml_conteudo: Optional[str] = Field(None, max_length=2_000_000)
     itens: list[XmlItemConfirmacao] = Field(..., max_length=500)
+
+    # Sem XML (nota de compra digitada do papel) a chave é a única prova da nota: exige dígito verificador válido.
+    @field_validator("chave_acesso", mode="before")
+    @classmethod
+    def _chave_valida(cls, v: str) -> str:
+        v = "".join(ch for ch in str(v) if ch.isdigit())
+        if not chave_acesso_valida(v):
+            raise ValueError("Chave de acesso inválida: confira os 44 números impressos na nota.")
+        return v
+
+    @field_validator("fornecedor_cnpj", mode="before")
+    @classmethod
+    def _cnpj_fornecedor(cls, v: str) -> str:
+        v = "".join(ch for ch in str(v) if ch.isdigit())
+        if len(v) not in (11, 14):
+            raise ValueError("CNPJ do fornecedor deve ter 14 números (ou CPF com 11).")
+        return v
+
+
+def chave_acesso_valida(chave: str) -> bool:
+    """44 dígitos com DV módulo 11 (pesos 2..9 da direita para a esquerda), padrão da NF-e."""
+    if len(chave) != 44 or not chave.isdigit():
+        return False
+    soma = sum(int(d) * (2 + i % 8) for i, d in enumerate(reversed(chave[:43])))
+    resto = soma % 11
+    return int(chave[43]) == (0 if resto < 2 else 11 - resto)
