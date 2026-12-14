@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import time
 import logging
 import os
 import re
@@ -46,6 +47,15 @@ def _normalizar_base_url(raw: str) -> str:
     return url
 
 
+def _formatar_aliquota(valor) -> str:
+    """Alíquota do Simples em %, 2 casas. Sem valor informado, mantém o padrão histórico de 6%."""
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        return "6.00"
+    return f"{v:.2f}" if 0 < v <= 33 else "6.00"
+
+
 def _normalizar_codigo_servico_6d(codigo: Optional[str]) -> str:
     d = _so_digitos(codigo)
     if len(d) == 6:
@@ -83,6 +93,11 @@ class CorvoFiscalProvider(FiscalProvider):
     def eh_sandbox(self) -> bool:
         return self.api_key.startswith("corvo_test_")
 
+    @property
+    def ambiente(self) -> str:
+        # O ambiente é definido pela chave: só corvo_live_ emite com valor fiscal.
+        return "PRODUCAO" if self.api_key.startswith("corvo_live_") else "HOMOLOGACAO"
+
     def _headers(self, extra: Optional[dict[str, str]] = None, json_req: bool = True) -> dict[str, str]:
         if not self.api_key:
             raise HTTPException(
@@ -107,19 +122,31 @@ class CorvoFiscalProvider(FiscalProvider):
         headers: dict | None = None,
     ) -> httpx.Response:
         is_json = files is None
-        try:
-            with httpx.Client(timeout=25.0) as cli:
-                resp = cli.request(
-                    method,
-                    f"{self.base_url}{path}",
-                    headers=self._headers(headers, json_req=is_json),
-                    json=json_body if is_json else None,
-                    files=files,
-                    data=data,
-                )
-        except httpx.HTTPError as exc:
-            _log.warning("Erro HTTP ao comunicar com Corvo (%s %s): %r", method, path, exc)
-            raise HTTPException(status_code=502, detail="Falha de comunicação com o provedor fiscal Corvo.")
+        # Repete só chamadas seguras: leituras, ou POST com Idempotency-Key (a Corvo deduplica).
+        seguro = method.upper() == "GET" or bool(headers and "Idempotency-Key" in headers)
+        tentativas = (2 if method.upper() == "GET" else 3) if seguro else 1
+        resp = None
+        for tentativa in range(1, tentativas + 1):
+            try:
+                with httpx.Client(timeout=25.0) as cli:
+                    resp = cli.request(
+                        method,
+                        f"{self.base_url}{path}",
+                        headers=self._headers(headers, json_req=is_json),
+                        json=json_body if is_json else None,
+                        files=files,
+                        data=data,
+                    )
+            except httpx.HTTPError as exc:
+                _log.warning("Erro HTTP ao comunicar com Corvo (%s %s) tentativa %s: %r", method, path, tentativa, exc)
+                if tentativa == tentativas:
+                    raise HTTPException(status_code=502, detail="Falha de comunicação com o provedor fiscal Corvo.")
+                time.sleep(0.5 * tentativa)
+                continue
+            if resp.status_code in (429, 502, 503, 504) and tentativa < tentativas:
+                time.sleep(0.5 * tentativa)
+                continue
+            break
 
         if resp.status_code >= 400:
             _log.warning("Corvo %s %s -> %s: %s", method, path, resp.status_code, resp.text[:500])
@@ -146,7 +173,9 @@ class CorvoFiscalProvider(FiscalProvider):
                     err_msg = f"{msg} [{code}]" if code and code not in str(msg) else str(msg)
             except Exception:
                 pass
-            raise HTTPException(status_code=502 if resp.status_code >= 500 else 400, detail=traduzir_rejeicao_sefaz(err_msg))
+            erro = HTTPException(status_code=502 if resp.status_code >= 500 else 400, detail=traduzir_rejeicao_sefaz(err_msg))
+            erro.corvo_status = resp.status_code
+            raise erro
         return resp
 
     @staticmethod
@@ -209,7 +238,7 @@ class CorvoFiscalProvider(FiscalProvider):
                 resp = self._request("PATCH", f"/v1/companies/{cid}", json_body=base_payload)
                 cid = str((self._unwrap(resp) or {}).get("id") or cid)
             except HTTPException as exc:
-                if "404" in str(exc.detail) or exc.status_code == 400:
+                if getattr(exc, "corvo_status", None) == 404:
                     cid = None
                 else:
                     raise
@@ -220,7 +249,7 @@ class CorvoFiscalProvider(FiscalProvider):
                 "taxId": cnpj,
                 "taxRegime": tax_regime,
                 **({"externalId": str(dados.empresa_id)} if dados.empresa_id else {}),
-                **({"simplesRate": "6.00"} if tax_regime == "Simples Nacional" else {}),
+                **({"simplesRate": _formatar_aliquota(dados.aliquota_simples)} if tax_regime == "Simples Nacional" else {}),
             }
             try:
                 resp = self._request("POST", "/v1/companies", json_body=create_payload)

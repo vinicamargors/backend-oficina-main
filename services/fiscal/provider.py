@@ -16,6 +16,7 @@ class EmitentePayload:
     endereco: dict
     serie_nfe: int = 1
     empresa_id: Optional[str] = None
+    aliquota_simples: Optional[float] = None
 
 
 @dataclass
@@ -34,6 +35,11 @@ class ResultadoEmissao:
 
 class FiscalProvider(ABC):
     nome: str = "base"
+
+    @property
+    def ambiente(self) -> str:
+        """Ambiente real em que o provedor emite: HOMOLOGACAO | PRODUCAO."""
+        return "HOMOLOGACAO"
 
     @abstractmethod
     def cadastrar_ou_atualizar_emitente(self, dados: EmitentePayload, provider_id: Optional[str] = None) -> str:

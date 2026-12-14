@@ -1,10 +1,11 @@
 """Emissão split automática (NF-e Peças / NFS-e Serviços), Storage PDF/XML, webhook Corvo e exportação ZIP."""
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import logging
 import re
-import time
 import zipfile
 from datetime import date, datetime, timezone
 from typing import Any, Optional
@@ -20,7 +21,7 @@ from services.fiscal import obter_provedor_fiscal
 from services.fiscal.corvo import CorvoFiscalProvider
 from .config_service import (
     _carregar_empresa_e_config,
-    _certificado_dispensado_sandbox,
+    certificado_valido_no_ambiente,
     _extrair_cep_e_numero,
     _resolver_municipio,
     _sincronizar_emitente_no_provedor,
@@ -213,7 +214,7 @@ def precheck_emissao_os(empresa_id: str, os_id: str, usuario: Optional[dict] = N
         pend_oficina.append("CEP da oficina")
     if len(_digitos(cfg.get("cidade_ibge"))) != 7:
         pend_oficina.append("Código IBGE do município da oficina (aba Fiscal e certificado: informe o CEP e salve)")
-    if not _certificado_dispensado_sandbox() and not (cfg.get("certificado_validade") or cfg.get("certificado_titular")):
+    if not certificado_valido_no_ambiente(cfg):
         pend_oficina.append("Certificado digital A1 (.pfx)")
 
     notas_existentes = (
@@ -236,7 +237,7 @@ def precheck_emissao_os(empresa_id: str, os_id: str, usuario: Optional[dict] = N
     return {
         "os_id": os_id,
         "status_os": os_row.get("status"),
-        "ambiente": cfg.get("fiscal_ambiente") or "HOMOLOGACAO",
+        "ambiente": obter_provedor_fiscal().ambiente,
         "cliente": cli,
         "cliente_pendencias": pend_cliente,
         "oficina_pendencias": pend_oficina,
@@ -323,6 +324,14 @@ def _mapear_tpag(forma_pagamento: Optional[str]) -> str:
     return "99"
 
 
+def _chave_idempotencia(empresa_id: str, os_id: str, tipo: str, notas_da_os: list[dict[str, Any]], payload: Optional[dict] = None) -> str:
+    """Estável para a mesma tentativa e o mesmo conteúdo: duplo clique/retry reaproveita a nota na Corvo.
+    Muda após nota rejeitada/cancelada (n) ou se o conteúdo foi corrigido (hash), sem reaproveitar uma resposta de erro antiga."""
+    tentativa = sum(1 for n in notas_da_os if n["tipo"] == tipo)
+    h = hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:8] if payload else "0"
+    return f"mecanify:{empresa_id}:{os_id}:{tipo}:{tentativa}:{h}"
+
+
 def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: Optional[dict] = None) -> dict[str, Any]:
     if not req.emitir_nfe and not req.emitir_nfse:
         raise HTTPException(status_code=400, detail="Selecione ao menos um tipo de nota para emitir (NF-e ou NFS-e).")
@@ -342,7 +351,7 @@ def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: 
 
     if len(_digitos(emp.get("cnpj"))) != 14 or len(_digitos(cfg.get("cidade_ibge"))) != 7:
         raise HTTPException(status_code=400, detail="Complete o CNPJ e o endereço fiscal da oficina antes de emitir.")
-    if not _certificado_dispensado_sandbox() and not (cfg.get("certificado_validade") or cfg.get("certificado_titular")):
+    if not certificado_valido_no_ambiente(cfg):
         raise HTTPException(status_code=400, detail="Envie o certificado digital e-CNPJ A1 nas configurações fiscais.")
 
     cli = _enriquecer_cliente_cadastro(os_row.get("clientes"))
@@ -372,18 +381,35 @@ def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: 
             )
 
     provider = obter_provedor_fiscal()
+    notas_da_os = (
+        supabase.table("notas_fiscais").select("tipo,status,ambiente,provider").eq("empresa_id", empresa_id).eq("os_id", os_id).execute().data or []
+    )
+
+    def _ja_ativa(tipo_nota: str) -> bool:
+        # Só conta nota do mesmo ambiente/provedor: o que foi emitido em teste ou no mock não bloqueia a nota real.
+        return any(
+            n["tipo"] == tipo_nota and n["status"] in ("PROCESSANDO", "AUTORIZADA")
+            and n.get("ambiente") == provider.ambiente and n.get("provider") == provider.nome
+            for n in notas_da_os
+        )
+
+    # Reemissão após falha parcial: pula o tipo que já está emitido e emite só o restante.
+    if pecas and _ja_ativa("NFE"):
+        pecas = []
+    if servicos and _ja_ativa("NFSE"):
+        servicos = []
+    if not pecas and not servicos:
+        raise HTTPException(status_code=409, detail="Esta OS já tem as notas selecionadas emitidas ou em processamento.")
     provider_id = _sincronizar_emitente_no_provedor(emp, cfg) or f"local_{empresa_id}"
-    ambiente_enum = (cfg.get("fiscal_ambiente") or "HOMOLOGACAO").upper()
+    ambiente_enum = provider.ambiente
     env_corvo = "production" if ambiente_enum == "PRODUCAO" else "homologation"
     customer_payload = _montar_customer(cli)
     veic = os_row.get("veiculos") or {}
     veic_label = " ".join(p for p in [veic.get("modelo"), veic.get("placa")] if p)
-    ts = int(time.time())
     emitidas: list[dict[str, Any]] = []
 
     if pecas:
         valor_nfe = round(sum(float(i["quantidade"]) * float(i["venda_unitario"]) for i in pecas), 2)
-        idem = f"mecanify:{empresa_id}:{os_id}:NFE:{ts}"
         nfe_items = []
         for idx, p in enumerate(pecas, start=1):
             est = mapa_est.get(str(p.get("estoque_id") or "")) or {}
@@ -400,38 +426,31 @@ def emitir_notas_os(empresa_id: str, os_id: str, req: EmitirOSRequest, usuario: 
                     "unit_price": float(p["venda_unitario"]),
                 }
             )
-        res = provider.emitir_nfe(
-            provider_id,
-            {
-                "environment": env_corvo,
-                "external_id": f"os_{os_id[:8]}_nfe_{ts}",
-                "tPag": _mapear_tpag(os_row.get("forma_pagamento")),
-                "customer": customer_payload,
-                "items": nfe_items,
-            },
-            idem,
-        )
+        payload_nfe = {
+            "environment": env_corvo,
+            "tPag": _mapear_tpag(os_row.get("forma_pagamento")),
+            "customer": customer_payload,
+            "items": nfe_items,
+        }
+        idem = _chave_idempotencia(empresa_id, os_id, "NFE", notas_da_os, payload_nfe)
+        res = provider.emitir_nfe(provider_id, payload_nfe, idem)
         emitidas.append(_persistir_emissao(empresa_id, os_id, cli.get("id"), "NFE", ambiente_enum, valor_nfe, provider.nome, idem, res, usuario))
 
     if servicos:
         valor_nfse = round(sum(float(i["quantidade"]) * float(i["venda_unitario"]) for i in servicos), 2)
-        idem = f"mecanify:{empresa_id}:{os_id}:NFSE:{ts}"
-        res = provider.emitir_nfse(
-            provider_id,
-            {
-                "environment": env_corvo,
-                "external_id": f"os_{os_id[:8]}_nfse_{ts}",
-                "competence_date": date.today().isoformat(),
-                "customer": customer_payload,
-                "service": {
-                    "code": cfg.get("item_lista_servico") or "14.01",
-                    "municipality_code": _digitos(cfg.get("cidade_ibge")),
-                    "description": f"Manutenção e reparação automotiva - {veic_label} (OS #0{os_row['numero']})",
-                    "amount": valor_nfse,
-                },
+        payload_nfse = {
+            "environment": env_corvo,
+            "competence_date": date.today().isoformat(),
+            "customer": customer_payload,
+            "service": {
+                "code": cfg.get("item_lista_servico") or "14.01",
+                "municipality_code": _digitos(cfg.get("cidade_ibge")),
+                "description": f"Manutenção e reparação automotiva - {veic_label} (OS #0{os_row['numero']})",
+                "amount": valor_nfse,
             },
-            idem,
-        )
+        }
+        idem = _chave_idempotencia(empresa_id, os_id, "NFSE", notas_da_os, payload_nfse)
+        res = provider.emitir_nfse(provider_id, payload_nfse, idem)
         emitidas.append(_persistir_emissao(empresa_id, os_id, cli.get("id"), "NFSE", ambiente_enum, valor_nfse, provider.nome, idem, res, usuario))
 
     return {"sucesso": True, "notas": emitidas}
@@ -450,7 +469,21 @@ def _persistir_emissao(
     usuario: Optional[dict],
 ) -> dict[str, Any]:
     agora_iso = datetime.now(timezone.utc).isoformat()
-    inserida = (
+    try:
+        inserida = _inserir_nota(empresa_id, os_id, cliente_id, tipo, ambiente, valor_total, provider_nome, idempotency_key, res, usuario, agora_iso)
+    except Exception:
+        # Duplo clique: a Corvo devolveu a mesma nota (mesma Idempotency-Key) e a linha já foi gravada pela outra requisição.
+        existente = (
+            supabase.table("notas_fiscais").select("*").eq("empresa_id", empresa_id).eq("idempotency_key", idempotency_key).limit(1).execute().data
+        )
+        if not existente:
+            raise
+        return _formatar_nota(existente[0])
+    return _finalizar_persistencia(empresa_id, os_id, tipo, res, inserida, usuario)
+
+
+def _inserir_nota(empresa_id, os_id, cliente_id, tipo, ambiente, valor_total, provider_nome, idempotency_key, res, usuario, agora_iso) -> dict[str, Any]:
+    return (
         supabase.table("notas_fiscais")
         .insert(
             {
@@ -479,6 +512,8 @@ def _persistir_emissao(
         .data[0]
     )
 
+
+def _finalizar_persistencia(empresa_id: str, os_id: str, tipo: str, res, inserida: dict[str, Any], usuario: Optional[dict]) -> dict[str, Any]:
     if res.status == "AUTORIZADA" and res.pdf_bytes:
         path = _salvar_pdf_storage(empresa_id, inserida["id"], tipo, res.numero, res.pdf_bytes)
         if path:

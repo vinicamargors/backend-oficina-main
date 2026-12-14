@@ -22,7 +22,8 @@ class FiscalConfigUpdate(BaseModel):
     proximo_numero_nfe: Optional[int] = Field(None, ge=1)
     serie_nfse: Optional[str] = Field(None, max_length=10)
     proximo_numero_nfse: Optional[int] = Field(None, ge=1)
-    fiscal_ambiente: Optional[Literal["HOMOLOGACAO", "PRODUCAO"]] = None
+    fiscal_ambiente: Optional[Literal["HOMOLOGACAO", "PRODUCAO"]] = None  # ignorado: vem da chave da Corvo
+    aliquota_simples: Optional[float] = Field(None, gt=0, le=33)
 
 
 class ContadorOnboardingSubmit(FiscalConfigUpdate):
