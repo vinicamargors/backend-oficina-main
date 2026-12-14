@@ -94,7 +94,7 @@ def test_x378_atualizar_empresa_rejeita_cnpj_duplicado(monkeypatch):
 
 
 def test_ffe1_corvo_nao_adota_empresa_de_outro_tenant_por_cnpj(monkeypatch):
-    """F-fe1db395b6: CorvoFiscalProvider só adota company existente se externalId == empresa_id."""
+    """F-fe1db395b6: CorvoFiscalProvider não adota company já vinculada a outra oficina (a Corvo não aceita externalId)."""
     provider = CorvoFiscalProvider(api_key="test-key")
     chamadas = []
 
@@ -110,7 +110,7 @@ def test_ffe1_corvo_nao_adota_empresa_de_outro_tenant_por_cnpj(monkeypatch):
         if method == "POST" and path == "/v1/companies":
             raise HTTPException(status_code=400, detail="CNPJ já cadastrado")
         if method == "GET" and path.startswith("/v1/companies"):
-            return FakeResp({"data": [{"id": "corvo-vitima", "taxId": "12345678000190", "externalId": "emp-vitima"}]})
+            return FakeResp({"data": [{"id": "corvo-vitima", "taxId": "12345678000190"}]})
         return FakeResp({"data": {"id": "ok"}})
 
     monkeypatch.setattr(provider, "_request", fake_request)
@@ -123,6 +123,7 @@ def test_ffe1_corvo_nao_adota_empresa_de_outro_tenant_por_cnpj(monkeypatch):
         regime_tributario=1,
         endereco={"city_code": "3550308"},
         empresa_id="emp-atacante",
+        ids_em_uso=frozenset({"corvo-vitima"}),
     )
 
     with pytest.raises(HTTPException):

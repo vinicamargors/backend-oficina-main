@@ -183,15 +183,13 @@ class CorvoFiscalProvider(FiscalProvider):
         body = resp.json()
         return body["data"] if isinstance(body, dict) and "data" in body else body
 
-    def _buscar_company_por_empresa_id(self, cnpj: str, empresa_id: Optional[str]) -> Optional[str]:
-        if not empresa_id:
-            return None
+    def _buscar_company_por_cnpj(self, cnpj: str, ids_em_uso: frozenset) -> Optional[str]:
+        # A Corvo não aceita externalId em companies: adota pelo CNPJ (único por oficina no nosso banco),
+        # exceto companies já vinculadas a outra oficina.
         resp = self._request("GET", "/v1/companies?limit=200")
         itens = self._unwrap(resp) or []
-        for c in itens:
-            if _so_digitos(c.get("taxId")) == cnpj and str(c.get("externalId") or "") == str(empresa_id):
-                return str(c["id"])
-        return None
+        achadas = [c for c in itens if _so_digitos(c.get("taxId")) == cnpj and str(c.get("id")) not in ids_em_uso]
+        return str(achadas[0]["id"]) if len(achadas) == 1 else None
 
     def cadastrar_ou_atualizar_emitente(self, dados: EmitentePayload, provider_id: Optional[str] = None) -> str:
         if dados.regime_tributario == 4:
@@ -248,14 +246,13 @@ class CorvoFiscalProvider(FiscalProvider):
                 **base_payload,
                 "taxId": cnpj,
                 "taxRegime": tax_regime,
-                **({"externalId": str(dados.empresa_id)} if dados.empresa_id else {}),
                 **({"simplesRate": _formatar_aliquota(dados.aliquota_simples)} if tax_regime == "Simples Nacional" else {}),
             }
             try:
                 resp = self._request("POST", "/v1/companies", json_body=create_payload)
                 cid = str(self._unwrap(resp)["id"])
             except HTTPException:
-                existente = self._buscar_company_por_empresa_id(cnpj, dados.empresa_id)
+                existente = self._buscar_company_por_cnpj(cnpj, dados.ids_em_uso)
                 if not existente:
                     raise
                 cid = existente

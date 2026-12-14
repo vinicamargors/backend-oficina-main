@@ -179,7 +179,12 @@ def _sincronizar_emitente_no_provedor(emp: dict[str, Any], cfg: dict[str, Any]) 
     cidade_nome, cidade_uf = _resolver_municipio(cfg.get("cidade_ibge"), cep_atual)
 
     provider = obter_provedor_fiscal()
+    outras = (
+        supabase.table("configuracoes_empresa").select("fiscal_provider_id").neq("empresa_id", str(emp["id"])).not_.is_("fiscal_provider_id", "null").execute().data
+        or []
+    )
     payload = EmitentePayload(
+        ids_em_uso=frozenset(str(o["fiscal_provider_id"]) for o in outras),
         cnpj=cnpj,
         razao_social=(emp.get("razao_social") or emp.get("nome_fantasia") or "Oficina"),
         inscricao_estadual=cfg.get("inscricao_estadual") or emp.get("inscricao_estadual"),
