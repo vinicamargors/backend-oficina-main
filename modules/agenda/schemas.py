@@ -3,9 +3,15 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
+from core.tempo import FUSO_BR
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _aware(dt: datetime) -> datetime:
+    """Sem fuso = Brasília (mesma regra do service), para comparar início e fim sem depender do relógio da máquina."""
+    return dt.replace(tzinfo=FUSO_BR) if dt.tzinfo is None else dt
 
 
 def _placa(v: Optional[str]) -> Optional[str]:
@@ -69,13 +75,13 @@ class ConfigUpdate(BaseModel):
 class TipoCreate(BaseModel):
     nome: str = Field(..., min_length=2, max_length=60)
     duracao_min: int = Field(..., ge=15, le=1440)
-    ordem: int = 0
+    ordem: int = Field(0, ge=0, le=1000)
 
 
 class TipoUpdate(BaseModel):
     nome: Optional[str] = Field(None, min_length=2, max_length=60)
     duracao_min: Optional[int] = Field(None, ge=15, le=1440)
-    ordem: Optional[int] = None
+    ordem: Optional[int] = Field(None, ge=0, le=1000)
     ativo: Optional[bool] = None
 
 
@@ -107,7 +113,7 @@ class EventoCreate(BaseModel):
             faltando = ["fim"]
         if faltando:
             raise ValueError(f"Campos obrigatórios para {self.tipo}: {', '.join(faltando)}.")
-        if self.fim is not None and self.fim.timestamp() <= self.inicio.timestamp():
+        if self.fim is not None and _aware(self.fim) <= _aware(self.inicio):
             raise ValueError("O fim deve ser depois do início.")
         return self
 
@@ -128,3 +134,9 @@ class EventoUpdate(BaseModel):
     forcar: bool = False
 
     _norm_placa = field_validator("placa")(lambda cls, v: _placa(v))
+
+    @model_validator(mode="after")
+    def _periodo(self):
+        if self.inicio and self.fim and _aware(self.fim) <= _aware(self.inicio):
+            raise ValueError("O fim deve ser depois do início.")
+        return self

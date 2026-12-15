@@ -1,6 +1,7 @@
 """API interna da agenda, com supabase em memória (nenhum acesso ao banco real)."""
 import os
 import uuid
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("SUPABASE_URL", "http://localhost")
@@ -59,7 +60,9 @@ class Query:
     def order(self, *a, **k): return self
     def limit(self, *a, **k): return self
     def eq(self, c, v): return self._add("eq", c, v)
-    def in_(self, c, v): return self._add("in", c, v)
+    def in_(self, c, v):
+        self.db.max_in = max(self.db.max_in, len(v))
+        return self._add("in", c, v)
     def gte(self, c, v): return self._add("gte", c, v)
     def lte(self, c, v): return self._add("lte", c, v)
     def gt(self, c, v): return self._add("gt", c, v)
@@ -96,7 +99,7 @@ class Query:
 
 class FakeDB:
     def __init__(self):
-        self.tabelas, self.escritas, self.rpcs = {}, [], []
+        self.tabelas, self.escritas, self.rpcs, self.max_in = {}, [], [], 0
 
     def table(self, nome): return Query(self, nome)
 
@@ -278,6 +281,8 @@ def test_calendario_devolve_so_a_empresa_e_sem_campos_financeiros(api):
     api.db.tabelas["escalas_folgas"] = [
         {"id": "f1", "empresa_id": A, "usuario_id": "u9", "tipo": "FERIAS", "data_inicio": "2026-12-20", "data_fim": "2026-12-30",
          "observacoes": "laudo", "usuarios": {"nome": "Beto"}},
+        {"id": "f3", "empresa_id": A, "usuario_id": "u7", "tipo": "ATESTADO", "data_inicio": "2026-12-22", "data_fim": "2026-12-22",
+         "usuarios": {"nome": "Caio"}},
         {"id": "f2", "empresa_id": B, "usuario_id": "u8", "tipo": "FOLGA", "data_inicio": "2026-12-21", "data_fim": "2026-12-21",
          "usuarios": {"nome": "Outro"}},
     ]
@@ -289,7 +294,7 @@ def test_calendario_devolve_so_a_empresa_e_sem_campos_financeiros(api):
     assert [o["numero"] for o in j["sem_agendamento"]] == [2]
     assert set(j["sem_agendamento"][0]) == {"id", "numero", "placa", "modelo", "cliente_nome", "status", "data_abertura"}
     assert j["sem_agendamento"][0]["placa"] == "ABC1234" and j["sem_agendamento"][0]["cliente_nome"] == "Ana"
-    assert [(f["usuario_nome"], f["tipo"]) for f in j["folgas"]] == [("Beto", "FERIAS")]
+    assert [(f["usuario_nome"], f["tipo"]) for f in j["folgas"]] == [("Beto", "FERIAS"), ("Caio", "AUSENTE")]  # atestado não aparece
     assert "observacoes" not in j["folgas"][0]
 
 
@@ -311,3 +316,129 @@ def test_reserva_com_os_de_outra_empresa_da_404(api):
     corpo = {"tipo": "RESERVA", "os_id": os_b, "inicio": "2026-12-21T09:00:00-03:00", "fim": "2026-12-21T11:00:00-03:00"}
     assert api().post(f"/api/v1/agenda/{A}/eventos", json=corpo).status_code == 404
     assert api.db.rpcs == []
+
+
+def test_bloqueio_cancelado_nao_gera_aviso(api):
+    api.db.tabelas["agenda_eventos"] = [evento(tipo="BLOQUEIO", status="CANCELADO")]
+    assert api().post(f"/api/v1/agenda/{A}/eventos", json=NOVA).status_code == 200
+    api.db.tabelas["agenda_eventos"] = [evento(tipo="BLOQUEIO")]  # o mesmo bloqueio ativo avisa
+    r = api().post(f"/api/v1/agenda/{A}/eventos", json=NOVA)
+    assert r.status_code == 409 and r.json()["detail"]["avisos"] == ["FECHADO", "BLOQUEADO"]
+
+
+def _dois_forcados(api):
+    a, b = evento(), evento()  # lotação 2 com 1 vaga: veio de "agendar mesmo assim"
+    api.db.tabelas["agenda_eventos"] = [a, b]
+    return a, b
+
+
+def test_liberar_agora_em_evento_lotado_nao_da_409(api, monkeypatch):
+    monkeypatch.setattr(service, "agora_br", lambda: datetime(2026, 12, 21, 9, 30, tzinfo=FUSO_BR))
+    a, _ = _dois_forcados(api)
+    assert api().put(f"/api/v1/agenda/{A}/eventos/{a['id']}", json={"liberar_agora": True}).status_code == 200
+    assert _dt(a["fim"]) == datetime(2026, 12, 21, 9, 30, tzinfo=FUSO_BR)
+
+
+def test_encurtar_evento_lotado_nao_da_409(api):
+    a, _ = _dois_forcados(api)
+    r = api().put(f"/api/v1/agenda/{A}/eventos/{a['id']}", json={"fim": "2026-12-21T09:30:00-03:00"})
+    assert r.status_code == 200, r.text
+    assert _dt(a["fim"]) == datetime(2026, 12, 21, 9, 30, tzinfo=FUSO_BR)
+
+
+def test_estender_evento_lotado_continua_avisando(api):
+    a, _ = _dois_forcados(api)
+    assert api().put(f"/api/v1/agenda/{A}/eventos/{a['id']}", json={"fim": "2026-12-21T11:00:00-03:00"}).status_code == 409
+
+
+def test_reativar_evento_cancelado_reavalia_avisos(api):
+    ocupado = evento()
+    cancelado = evento(status="CANCELADO")
+    api.db.tabelas["agenda_eventos"] = [ocupado, cancelado]
+    r = api().put(f"/api/v1/agenda/{A}/eventos/{cancelado['id']}", json={"status": "CONFIRMADO"})
+    assert r.status_code == 409 and cancelado["status"] == "CANCELADO"
+
+
+def test_liberar_reserva_que_ja_terminou_da_422(api, monkeypatch):
+    monkeypatch.setattr(service, "agora_br", lambda: datetime(2026, 12, 21, 12, 0, tzinfo=FUSO_BR))
+    ev = evento(tipo="RESERVA", os_id=str(uuid.uuid4()))  # 9h às 10h
+    api.db.tabelas["agenda_eventos"] = [ev]
+    r = api().put(f"/api/v1/agenda/{A}/eventos/{ev['id']}", json={"liberar_agora": True})
+    assert r.status_code == 422 and r.json()["detail"] == "Esta reserva já terminou."
+    assert ev["status"] == "CONFIRMADO" and _dt(ev["fim"]) == _dt(brt(21, "10:00"))
+
+
+def test_put_evento_com_null_explicito_nao_apaga_coluna_obrigatoria(api):
+    ev = evento(cliente_nome="Maria", carro="Gol", problema="Barulho", telefone="11999990000")
+    api.db.tabelas["agenda_eventos"] = [ev]
+    r = api().put(f"/api/v1/agenda/{A}/eventos/{ev['id']}", json={"status": None, "cliente_nome": None, "carro": None, "problema": None})
+    assert r.status_code == 200, r.text
+    assert (ev["status"], ev["cliente_nome"], ev["carro"], ev["problema"]) == ("CONFIRMADO", "Maria", "Gol", "Barulho")
+    # coluna opcional pode ser limpa
+    assert api().put(f"/api/v1/agenda/{A}/eventos/{ev['id']}", json={"telefone": None}).status_code == 200
+    assert ev["telefone"] is None
+
+
+def test_put_config_e_tipos_com_null_explicito_sao_ignorados(api):
+    c = api()
+    r = c.put(f"/api/v1/agenda/{A}/config", json={"vagas": None, "grade_semanal": None, "slug_publico": None, "link_publico_ativo": None})
+    assert r.status_code == 200, r.text
+    linha = api.db.tabelas["agenda_configuracoes"][0]
+    assert linha["vagas"] == 1 and linha["grade_semanal"] == GRADE and linha["link_publico_ativo"] is False
+    assert linha["slug_publico"] is None
+    tid = c.post(f"/api/v1/agenda/{A}/tipos", json={"nome": "Revisão", "duracao_min": 120}).json()["id"]
+    assert c.put(f"/api/v1/agenda/{A}/tipos/{tid}", json={"nome": None, "duracao_min": None, "ativo": None, "ordem": None}).status_code == 200
+    t = api.db.tabelas["agenda_tipos_atendimento"][0]
+    assert (t["nome"], t["duracao_min"]) == ("Revisão", 120)
+
+
+def test_calendario_consulta_os_agendadas_em_lotes_de_100(api):
+    api.db.tabelas["ordens_servico"] = [
+        {"id": str(uuid.uuid4()), "empresa_id": A, "numero": n, "status": "EXECUCAO", "data_abertura": brt(21, "08:00"),
+         "clientes": {"nome": "Ana"}, "veiculos": {"placa": "ABC1234", "modelo": "Gol"}} for n in range(250)
+    ]
+    j = api().get(f"/api/v1/agenda/{A}/calendario?inicio=2026-12-21&fim=2026-12-21").json()
+    assert len(j["sem_agendamento"]) == 250 and api.db.max_in == 100
+
+
+def test_tipo_ordem_fora_do_limite_da_422(api):
+    assert api().post(f"/api/v1/agenda/{A}/tipos", json={"nome": "Revisão", "duracao_min": 60, "ordem": 5000}).status_code == 422
+    assert api().post(f"/api/v1/agenda/{A}/tipos", json={"nome": "Revisão", "duracao_min": 60, "ordem": -1}).status_code == 422
+
+
+def test_fim_antes_do_inicio_com_datetime_sem_fuso_da_422(api):
+    # sem fuso = Brasília: 10h BRT começa depois de 12:00Z (9h BRT)
+    corpo = {**NOVA, "inicio": "2026-12-21T10:00:00", "fim": "2026-12-21T12:00:00Z"}
+    assert api().post(f"/api/v1/agenda/{A}/eventos", json=corpo).status_code == 422
+    assert api().post(f"/api/v1/agenda/{A}/eventos", json={**corpo, "fim": "2026-12-21T14:00:00Z"}).status_code == 200
+
+
+def test_forcar_em_reserva_lotada(api):
+    api.db.tabelas["agenda_eventos"] = [evento()]
+    os_id = str(uuid.uuid4())
+    api.db.tabelas["ordens_servico"] = [{"id": os_id, "empresa_id": A}]
+    corpo = {"tipo": "RESERVA", "os_id": os_id, "inicio": "2026-12-21T09:00:00-03:00", "fim": "2026-12-21T11:00:00-03:00"}
+    r = api().post(f"/api/v1/agenda/{A}/eventos", json=corpo)
+    assert r.status_code == 409 and r.json()["detail"]["avisos"] == ["LOTADO"]
+    assert api().post(f"/api/v1/agenda/{A}/eventos", json={**corpo, "forcar": True}).status_code == 200
+    assert len(api.db.rpcs) == 1
+
+
+def test_tipos_de_outra_empresa_da_404_no_put_e_no_delete(api):
+    tipo = {"id": str(uuid.uuid4()), "empresa_id": B, "nome": "Revisão", "duracao_min": 60, "ativo": True, "ordem": 0}
+    api.db.tabelas["agenda_tipos_atendimento"] = [tipo]
+    c = api()
+    assert c.put(f"/api/v1/agenda/{A}/tipos/{tipo['id']}", json={"duracao_min": 15}).status_code == 404
+    assert c.delete(f"/api/v1/agenda/{A}/tipos/{tipo['id']}").status_code == 404
+    assert (tipo["duracao_min"], tipo["ativo"]) == (60, True)
+
+
+def test_passaporte_real_bloqueia_calendario_de_outra_empresa(api):
+    """Sem override de validar_passaporte: usa o perfil do banco (falso) e a checagem de empresa da URL."""
+    api.db.tabelas["usuarios"] = [{"id": "u1", "cargo": "DONO", "empresa_id": A, "ativo": True}]
+    api.db.tabelas["empresas"] = [{"id": A, "ativo": True}, {"id": B, "ativo": True}]
+    app.dependency_overrides[security.validar_token] = lambda: SimpleNamespace(id="u1")
+    c = TestClient(app)
+    url = "/api/v1/agenda/{}/calendario?inicio=2026-12-21&fim=2026-12-27"
+    assert c.get(url.format(B)).status_code == 403
+    assert c.get(url.format(A)).status_code == 200

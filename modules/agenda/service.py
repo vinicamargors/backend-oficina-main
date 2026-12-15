@@ -20,6 +20,20 @@ _COLS_CONFIG = (
 )
 _ATIVOS = ["CONFIRMADO", "CHEGOU"]
 _AVISOS_RESERVA = {"LOTADO", "BLOQUEADO"}  # avisos_encaixe foi feita para um slot de CHEGADA
+_CONFIG_NULAVEL = {"slug_publico", "mensagem_confirmacao"}  # nas demais colunas, null explícito é ignorado
+_EVENTO_NULAVEL = {"telefone", "placa", "mecanico_id", "tipo_atendimento_id", "motivo"}  # status e dados da CHEGADA não
+_UNIQUE_VIOLATION = "23505"
+
+
+def _sem_nulos(campos: dict, nulaveis: set = frozenset()) -> dict:
+    """PUT parcial: null explícito não pode apagar coluna NOT NULL (viraria 500 ou dado em branco)."""
+    return {k: v for k, v in campos.items() if v is not None or k in nulaveis}
+
+
+def eventos_ativos(eventos: list[dict]) -> list[dict]:
+    """Só o que vale para a conta de vagas: CHEGADA/RESERVA confirmadas ou chegadas; BLOQUEIO/ABERTURA não cancelados."""
+    return [e for e in eventos
+            if (e["status"] in _ATIVOS if e["tipo"] in ("CHEGADA", "RESERVA") else e["status"] != "CANCELADO")]
 
 
 def _dt(valor) -> datetime:
@@ -69,13 +83,13 @@ def obter_config_e_tipos(empresa_id: str) -> dict:
 
 def atualizar_config(empresa_id: str, dados: ConfigUpdate) -> dict:
     obter_config(empresa_id)
-    campos = dados.model_dump(exclude_unset=True, mode="json")
+    campos = _sem_nulos(dados.model_dump(exclude_unset=True, mode="json"), _CONFIG_NULAVEL)
     if campos:
         campos["updated_at"] = agora_br().isoformat()
         try:
             supabase.table("agenda_configuracoes").update(campos).eq("empresa_id", empresa_id).execute()
         except APIError as e:
-            if "slug_publico" in str(e):
+            if e.code == _UNIQUE_VIOLATION:
                 raise HTTPException(status_code=409, detail="Esse endereço do link já está em uso. Escolha outro.")
             raise
     return _ler_config(empresa_id)
@@ -84,18 +98,22 @@ def atualizar_config(empresa_id: str, dados: ConfigUpdate) -> dict:
 def criar_tipo(empresa_id: str, dados: TipoCreate) -> dict:
     try:
         res = supabase.table("agenda_tipos_atendimento").insert({**dados.model_dump(), "empresa_id": empresa_id}).execute()
-    except APIError:
+    except APIError as e:
+        if e.code != _UNIQUE_VIOLATION:
+            raise
         raise HTTPException(status_code=409, detail="Já existe um tipo de atendimento com esse nome.")
     return res.data[0]
 
 
 def atualizar_tipo(empresa_id: str, tipo_id: str, dados: TipoUpdate) -> dict:
     _unico("agenda_tipos_atendimento", empresa_id, tipo_id, "Tipo de atendimento")
-    campos = dados.model_dump(exclude_unset=True)
+    campos = _sem_nulos(dados.model_dump(exclude_unset=True))
     if campos:
         try:
             supabase.table("agenda_tipos_atendimento").update(campos).eq("id", tipo_id).eq("empresa_id", empresa_id).execute()
-        except APIError:
+        except APIError as e:
+            if e.code != _UNIQUE_VIOLATION:
+                raise
             raise HTTPException(status_code=409, detail="Já existe um tipo de atendimento com esse nome.")
     return _unico("agenda_tipos_atendimento", empresa_id, tipo_id, "Tipo de atendimento")
 
@@ -122,7 +140,8 @@ def calendario(empresa_id: str, inicio: date, fim: date) -> dict:
               .order("data_inicio").execute().data or [])
     folgas = [
         {"id": f["id"], "usuario_id": f["usuario_id"], "usuario_nome": (f.get("usuarios") or {}).get("nome"),
-         "tipo": f["tipo"], "data_inicio": f["data_inicio"], "data_fim": f["data_fim"]}
+         "tipo": "AUSENTE" if f["tipo"] == "ATESTADO" else f["tipo"],  # atestado é dado de saúde: não aparece para todos
+         "data_inicio": f["data_inicio"], "data_fim": f["data_fim"]}
         for f in folgas
     ]
 
@@ -132,10 +151,11 @@ def calendario(empresa_id: str, inicio: date, fim: date) -> dict:
               .eq("empresa_id", empresa_id).gte("data_abertura", ini_dt.isoformat()).lt("data_abertura", fim_dt.isoformat())
               .order("data_abertura").execute().data or [])
     ja_agendadas: set[str] = set()
-    if ordens:
+    ids = [o["id"] for o in ordens]
+    for i in range(0, len(ids), 100):  # lotes: um in_ enorme estoura o limite da URL do PostgREST
         refs = (supabase.table("agenda_eventos").select("os_id").eq("empresa_id", empresa_id).eq("tipo", "CHEGADA")
-                .in_("status", _ATIVOS).in_("os_id", [o["id"] for o in ordens]).execute().data or [])
-        ja_agendadas = {str(r["os_id"]) for r in refs}
+                .in_("status", _ATIVOS).in_("os_id", ids[i:i + 100]).execute().data or [])
+        ja_agendadas |= {str(r["os_id"]) for r in refs}
     sem_agendamento = [
         {"id": o["id"], "numero": o["numero"], "placa": (o.get("veiculos") or {}).get("placa"),
          "modelo": (o.get("veiculos") or {}).get("modelo"), "cliente_nome": (o.get("clientes") or {}).get("nome"),
@@ -151,8 +171,8 @@ def calendario(empresa_id: str, inicio: date, fim: date) -> dict:
 def _conflito(empresa_id: str, tipo: str, inicio: datetime, fim: datetime, cfg: dict, excluir_id: Optional[str]) -> None:
     """409 com os avisos (lotado, fechado, bloqueado, feriado) para o front pedir confirmação."""
     dia = datetime.combine(inicio.date(), datetime.min.time(), tzinfo=FUSO_BR)
-    eventos = _calculo([e for e in _eventos_no_periodo(empresa_id, dia, max(fim, dia + timedelta(days=1)))
-                        if str(e["id"]) != str(excluir_id)])
+    eventos = _calculo(eventos_ativos([e for e in _eventos_no_periodo(empresa_id, dia, max(fim, dia + timedelta(days=1)))
+                                       if str(e["id"]) != str(excluir_id)]))
     avisos = disp.avisos_encaixe(inicio, fim, cfg, eventos, feriado=False)  # feriados chegam em fase posterior
     if tipo == "RESERVA":
         avisos = [a for a in avisos if a in _AVISOS_RESERVA]
@@ -203,7 +223,10 @@ def criar_evento(empresa_id: str, usuario: dict, dados: EventoCreate) -> dict:
 
 def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> dict:
     atual = _unico("agenda_eventos", empresa_id, evento_id, "Evento")
-    campos = dados.model_dump(exclude_unset=True, exclude={"forcar", "liberar_agora", "inicio", "fim"}, mode="json")
+    campos = _sem_nulos(
+        dados.model_dump(exclude_unset=True, exclude={"forcar", "liberar_agora", "inicio", "fim"}, mode="json"),
+        _EVENTO_NULAVEL,
+    )
     garantir_da_empresa("agenda_tipos_atendimento", dados.tipo_atendimento_id, empresa_id, "Tipo de atendimento")
     garantir_da_empresa("usuarios", dados.mecanico_id, empresa_id, "Mecânico")
 
@@ -214,6 +237,8 @@ def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> di
         agora = agora_br()
         if agora <= ini_antigo:  # ainda não começou: liberar é cancelar
             campos["status"] = "CANCELADO"
+        elif agora >= fim_antigo:
+            raise HTTPException(status_code=422, detail="Esta reserva já terminou.")
         else:
             fim = agora
     if fim <= inicio:
@@ -221,11 +246,12 @@ def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> di
 
     status = campos.get("status", atual["status"])
     reativou = status in _ATIVOS and atual["status"] not in _ATIVOS
-    mudou_tempo = (inicio, fim) != (ini_antigo, fim_antigo)
-    if atual["tipo"] in ("CHEGADA", "RESERVA") and status in _ATIVOS and (mudou_tempo or reativou) and not dados.forcar:
+    cresceu = inicio < ini_antigo or fim > fim_antigo  # encurtar/liberar nunca cria conflito novo
+    if (atual["tipo"] in ("CHEGADA", "RESERVA") and status in _ATIVOS and (cresceu or reativou)
+            and not dados.forcar and not dados.liberar_agora):
         _conflito(empresa_id, atual["tipo"], inicio, fim, obter_config(empresa_id), evento_id)
 
-    if mudou_tempo:
+    if (inicio, fim) != (ini_antigo, fim_antigo):
         campos.update(inicio=inicio.isoformat(), fim=fim.isoformat())
     if campos:
         campos["updated_at"] = agora_br().isoformat()
