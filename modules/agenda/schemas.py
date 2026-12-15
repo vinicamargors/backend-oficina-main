@@ -152,8 +152,8 @@ class ChegouRequest(BaseModel):
     @classmethod
     def _telefone(cls, v):
         v = limpar_telefone(v)
-        if not v or len(v) > 20:
-            raise ValueError("Informe o telefone do cliente.")
+        if not 10 <= len(v) <= 20:
+            raise ValueError("Informe o telefone do cliente com DDD (mínimo 10 dígitos).")
         return v
 
     @field_validator("placa")
