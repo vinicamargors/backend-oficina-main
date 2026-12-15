@@ -1,3 +1,4 @@
+import logging
 from fastapi import HTTPException
 from postgrest.exceptions import APIError
 from core.database import supabase
@@ -527,6 +528,9 @@ def remover_item(os_id: str, item_id: str, empresa_id: str, usuario: Optional[di
 
 def deletar_os(os_id: str, empresa_id: str, motivo_exclusao: str):
     _garantir_os_editavel(os_id, empresa_id, permitir_recusada=True)
+    # A agenda guarda o vínculo por os_id, que o banco zera ao apagar a OS: pega os ids antes.
+    da_agenda = [e["id"] for e in (supabase.table("agenda_eventos").select("id").eq("empresa_id", empresa_id).eq("os_id", os_id)
+                                   .in_("tipo", ["CHEGADA", "RESERVA"]).in_("status", ["CONFIRMADO", "CHEGOU"]).execute().data or [])]
     # Estorno, delete dos itens, delete da OS e audit_logs numa transação só (migrations/003_rpc_estoque.sql)
     try:
         supabase.rpc("deletar_os_com_estorno", {"p_os": os_id, "p_empresa": empresa_id, "p_motivo": motivo_exclusao}).execute()
@@ -534,6 +538,12 @@ def deletar_os(os_id: str, empresa_id: str, motivo_exclusao: str):
         if "OS_NAO_ENCONTRADA" in (e.message or ""):
             raise HTTPException(status_code=404, detail="Ordem de Serviço não encontrada.")
         raise
+    if da_agenda:  # a chegada e a reserva da OS apagada não podem seguir ocupando vaga na agenda
+        try:
+            supabase.table("agenda_eventos").update({"status": "CANCELADO", "updated_at": agora_br().isoformat()}) \
+                .eq("empresa_id", empresa_id).in_("id", da_agenda).execute()
+        except APIError:
+            logging.getLogger("mecanify.os").exception("OS %s apagada, mas a agenda não foi atualizada", os_id)
     return {"status": "sucesso", "detail": "OS cancelada, estoque restaurado e log gerado."}
 
 def obter_dossie_impressao(os_id: str, empresa_id: str):
