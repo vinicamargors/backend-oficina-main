@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from core.database import supabase
 from core.tempo import FUSO_BR, agora_br
 
+PERIODO_DIAS = 7
 ETAPAS = ["ORCAMENTO", "AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO"]
 _ATIVOS = {"CONFIRMADO", "CHEGOU"}
 _VALIDADE_CODIGO = timedelta(minutes=10)
@@ -117,7 +118,10 @@ def payload(empresa_id: str) -> dict:
     fim = ini + timedelta(days=7)
 
     oss = (supabase.table("ordens_servico").select("id, numero, status, cliente_id, veiculo_id, mecanico_responsavel_id, data_abertura")
-           .eq("empresa_id", empresa_id).in_("status", ETAPAS).order("data_abertura").execute().data or [])
+           .eq("empresa_id", empresa_id).in_("status", ETAPAS)
+           # mesma regra do Radar no padrão: OS abertas nos últimos 7 dias (hoje e os 6 anteriores)
+           .gte("data_abertura", (ini - timedelta(days=PERIODO_DIAS - 1)).isoformat())
+           .order("data_abertura").execute().data or [])
     clientes = _por_id("clientes", "id, nome", {o.get("cliente_id") for o in oss}, empresa_id)
     veiculos = _por_id("veiculos", "id, placa, modelo", {o.get("veiculo_id") for o in oss}, empresa_id)
     mecs = _por_id("usuarios", "id, nome", {o.get("mecanico_responsavel_id") for o in oss}, empresa_id)
