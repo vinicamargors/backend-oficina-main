@@ -82,3 +82,14 @@ def test_lotacao_conta_reservas_ativas_agora(db):
     ]
     lot = dash.obter_dashboard_operacional(A)["lotacao"]
     assert lot == {"no_patio": 4, "agendados_hoje": 3, "chegaram_hoje": 2, "vagas_ocupadas_agora": 2, "vagas_total": 3}
+
+
+def test_listagem_de_os_devolve_mecanico_e_tempo_na_etapa():
+    """O response_model da listagem descartava esses campos: o Radar mostrava tudo como "Sem mecânico"."""
+    from modules.os.schemas import OSPaginatedResponse
+    linha = {"id": "6f0b1c2e-0000-4000-8000-000000000001", "status": "EXECUCAO",
+             "etapa_alterada_em": "2026-12-20T12:00:00+00:00",
+             "mecanico_responsavel_id": "6f0b1c2e-0000-4000-8000-0000000000aa"}
+    item = OSPaginatedResponse(items=[linha], total=1, skip=0, limit=50).model_dump(mode="json")["items"][0]
+    assert item["mecanico_responsavel_id"] == linha["mecanico_responsavel_id"]
+    assert item["etapa_alterada_em"] == linha["etapa_alterada_em"]

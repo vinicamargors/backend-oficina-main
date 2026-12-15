@@ -48,6 +48,8 @@ class OSListResponse(BaseModel):
     km_atual: Optional[int] = None
     status: str
     data_abertura: Optional[str] = None
+    etapa_alterada_em: Optional[str] = None
+    mecanico_responsavel_id: Optional[UUID] = None
     total_geral: Optional[float] = 0
     descricao_problema: Optional[str] = None
     clientes: Optional[Dict[str, Any]] = None
