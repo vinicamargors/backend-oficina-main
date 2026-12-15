@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 from uuid import UUID
 
@@ -122,7 +122,7 @@ class EventoCreate(BaseModel):
 class EventoUpdate(BaseModel):
     inicio: Optional[datetime] = None
     fim: Optional[datetime] = None
-    status: Optional[Literal["CONFIRMADO", "CHEGOU", "CANCELADO", "NAO_COMPARECEU"]] = None
+    status: Optional[Literal["CONFIRMADO", "CHEGOU", "CANCELADO", "NAO_COMPARECEU", "REVOGADO"]] = None
     cliente_nome: Optional[str] = Field(None, max_length=120)
     carro: Optional[str] = Field(None, max_length=120)
     problema: Optional[str] = Field(None, max_length=500)
@@ -170,3 +170,32 @@ class TvParearRequest(BaseModel):
 
 class TvRevogarRequest(BaseModel):
     sessao_id: Optional[UUID] = None  # sem id: desconecta todas as TVs da oficina
+
+
+class AgendarPublicoRequest(BaseModel):
+    tipo_id: Optional[UUID] = None
+    data: date
+    hora: str = Field(..., pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    cliente_nome: str = Field(..., min_length=2, max_length=120)
+    telefone: str
+    carro: str = Field(..., min_length=2, max_length=120)
+    problema: str = Field(..., min_length=3, max_length=500)
+    placa: Optional[str] = None
+
+    _norm_placa = field_validator("placa")(lambda cls, v: _placa(v))
+
+    @field_validator("cliente_nome", "carro", "problema")
+    @classmethod
+    def _sem_espacos(cls, v):
+        v = v.strip()
+        if len(v) < 2:
+            raise ValueError("Preencha o campo.")
+        return v
+
+    @field_validator("telefone")
+    @classmethod
+    def _telefone(cls, v):
+        v = limpar_telefone(v)
+        if not 10 <= len(v) <= 13:
+            raise ValueError("Informe o WhatsApp com DDD.")
+        return v
