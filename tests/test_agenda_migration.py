@@ -15,3 +15,17 @@ def test_migration_111_define_tabelas_e_funcao():
     # pico de ocupação (não só a contagem de sobrepostos) e só eventos ativos
     assert "'CONFIRMADO', 'CHEGOU'" in SQL
     assert "GREATEST(" in SQL
+
+
+def test_migration_113_tempo_na_etapa():
+    sql = (Path(__file__).resolve().parent.parent / "migrations" / "113_os_etapa_alterada_em.sql").read_text(encoding="utf-8")
+    assert "ADD COLUMN IF NOT EXISTS etapa_alterada_em timestamptz" in sql
+    # backfill com updated_at, sem disparar auditoria nem mexer no updated_at
+    assert "COALESCE(updated_at, data_abertura, now())" in sql
+    assert sql.index("DISABLE TRIGGER USER") < sql.index("SET etapa_alterada_em") < sql.index("ENABLE TRIGGER USER")
+    assert "SET NOT NULL" in sql and "SET DEFAULT now()" in sql
+    # só muda quando o status muda
+    assert "BEFORE UPDATE OF status ON public.ordens_servico" in sql
+    assert "NEW.status IS DISTINCT FROM OLD.status" in sql
+    # a busca do Radar também enxerga a coluna
+    assert "o.etapa_alterada_em" in sql and "o.mecanico_responsavel_id" in sql

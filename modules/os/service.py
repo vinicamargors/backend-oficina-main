@@ -38,7 +38,7 @@ def listar_os(
     busca = bool(search and search.strip())
     if busca:
         query = supabase.table("os_busca").select(
-            "id, numero, cliente_id, veiculo_id, km_atual, status, data_abertura, total_geral, descricao_problema, cliente_nome, cliente_telefone, veiculo_placa, veiculo_modelo",
+            "id, numero, cliente_id, veiculo_id, km_atual, status, data_abertura, etapa_alterada_em, mecanico_responsavel_id, total_geral, descricao_problema, cliente_nome, cliente_telefone, veiculo_placa, veiculo_modelo",
             count="exact")
         termo = search.strip()
         alfanum = "".join(c for c in termo if c.isalnum())
@@ -52,7 +52,7 @@ def listar_os(
         query = query.or_(filtro)
     else:
         query = supabase.table("ordens_servico").select(
-            "id, numero, cliente_id, veiculo_id, km_atual, status, data_abertura, total_geral, descricao_problema, clientes(nome, telefone), veiculos(placa, modelo)",
+            "id, numero, cliente_id, veiculo_id, km_atual, status, data_abertura, etapa_alterada_em, mecanico_responsavel_id, total_geral, descricao_problema, clientes(nome, telefone), veiculos(placa, modelo)",
             count="exact")
     query = query.eq("empresa_id", empresa_id)
 

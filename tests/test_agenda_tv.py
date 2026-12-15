@@ -221,3 +221,14 @@ def test_patio_da_tv_segue_o_periodo_padrao_do_radar(monkeypatch):
     hoje = tv.agora_br().astimezone(tv.FUSO_BR).date()
     inicio = tv.datetime.combine(hoje - tv.timedelta(days=6), tv.datetime.min.time(), tv.FUSO_BR)
     assert ("gte", ("data_abertura", inicio.isoformat())) in chamadas
+
+
+def test_tv_conta_o_tempo_desde_que_a_os_entrou_na_etapa(api):
+    os_ = api.db.tabelas["ordens_servico"][0]  # aberta há 3h
+    os_["etapa_alterada_em"] = _iso(AGORA - timedelta(minutes=20))
+    p, _ = _parear(api)
+    [c] = ver(p["token"]).json()["dados"]["patio"]["EXECUCAO"]
+    assert c["desde"] == _iso(AGORA - timedelta(minutes=20))
+    del os_["etapa_alterada_em"]  # OS antiga sem a coluna preenchida: cai na abertura
+    [c] = ver(p["token"]).json()["dados"]["patio"]["EXECUCAO"]
+    assert c["desde"] == os_["data_abertura"]
