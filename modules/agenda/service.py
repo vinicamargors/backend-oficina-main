@@ -1,0 +1,233 @@
+import logging
+from datetime import date, datetime, timedelta
+from typing import Optional
+
+from fastapi import HTTPException
+from postgrest.exceptions import APIError
+
+from core.database import supabase
+from core.security import garantir_da_empresa
+from core.tempo import FUSO_BR, agora_br
+from . import disponibilidade as disp
+from .schemas import ConfigUpdate, EventoCreate, EventoUpdate, TipoCreate, TipoUpdate
+
+_log = logging.getLogger("mecanify.agenda")
+
+# Sem tv_token_hash: o hash do token da TV não sai da API.
+_COLS_CONFIG = (
+    "id, empresa_id, vagas, grade_semanal, exibir_sabado, exibir_domingo, antecedencia_min_horas, janela_max_dias, "
+    "trabalhar_feriados, link_publico_ativo, slug_publico, mensagem_confirmacao, tv_ativo, updated_at"
+)
+_ATIVOS = ["CONFIRMADO", "CHEGOU"]
+_AVISOS_RESERVA = {"LOTADO", "BLOQUEADO"}  # avisos_encaixe foi feita para um slot de CHEGADA
+
+
+def _dt(valor) -> datetime:
+    """ISO do banco (ou do corpo) como datetime aware de Brasília; sem fuso, assume Brasília."""
+    if isinstance(valor, str):
+        valor = datetime.fromisoformat(valor.replace("Z", "+00:00"))
+    return (valor.replace(tzinfo=FUSO_BR) if valor.tzinfo is None else valor).astimezone(FUSO_BR)
+
+
+def _calculo(rows: list[dict]) -> list[dict]:
+    return [{**r, "inicio": _dt(r["inicio"]), "fim": _dt(r["fim"])} for r in rows]
+
+
+def _unico(tabela: str, empresa_id: str, registro_id: str, nome: str) -> dict:
+    res = supabase.table(tabela).select("*").eq("id", str(registro_id)).eq("empresa_id", empresa_id).execute().data
+    if not res:
+        raise HTTPException(status_code=404, detail=f"{nome} não encontrado nesta empresa.")
+    return res[0]
+
+
+# ==========================================
+# CONFIGURAÇÃO E TIPOS
+# ==========================================
+def _ler_config(empresa_id: str) -> Optional[dict]:
+    res = supabase.table("agenda_configuracoes").select(_COLS_CONFIG).eq("empresa_id", empresa_id).execute().data
+    return res[0] if res else None
+
+
+def obter_config(empresa_id: str) -> dict:
+    """Empresas criadas depois da migration 111 ainda não têm linha: cria com os padrões da tabela."""
+    config = _ler_config(empresa_id)
+    if not config:
+        supabase.table("agenda_configuracoes").upsert({"empresa_id": empresa_id}, on_conflict="empresa_id", ignore_duplicates=True).execute()
+        supabase.table("agenda_tipos_atendimento").upsert(
+            {"empresa_id": empresa_id, "nome": "Atendimento", "duracao_min": 60, "ordem": 0},
+            on_conflict="empresa_id,nome", ignore_duplicates=True,
+        ).execute()
+        config = _ler_config(empresa_id)
+    return config
+
+
+def obter_config_e_tipos(empresa_id: str) -> dict:
+    config = obter_config(empresa_id)
+    tipos = supabase.table("agenda_tipos_atendimento").select("*").eq("empresa_id", empresa_id).order("ordem").execute().data
+    return {"config": config, "tipos": tipos or []}
+
+
+def atualizar_config(empresa_id: str, dados: ConfigUpdate) -> dict:
+    obter_config(empresa_id)
+    campos = dados.model_dump(exclude_unset=True, mode="json")
+    if campos:
+        campos["updated_at"] = agora_br().isoformat()
+        try:
+            supabase.table("agenda_configuracoes").update(campos).eq("empresa_id", empresa_id).execute()
+        except APIError as e:
+            if "slug_publico" in str(e):
+                raise HTTPException(status_code=409, detail="Esse endereço do link já está em uso. Escolha outro.")
+            raise
+    return _ler_config(empresa_id)
+
+
+def criar_tipo(empresa_id: str, dados: TipoCreate) -> dict:
+    try:
+        res = supabase.table("agenda_tipos_atendimento").insert({**dados.model_dump(), "empresa_id": empresa_id}).execute()
+    except APIError:
+        raise HTTPException(status_code=409, detail="Já existe um tipo de atendimento com esse nome.")
+    return res.data[0]
+
+
+def atualizar_tipo(empresa_id: str, tipo_id: str, dados: TipoUpdate) -> dict:
+    _unico("agenda_tipos_atendimento", empresa_id, tipo_id, "Tipo de atendimento")
+    campos = dados.model_dump(exclude_unset=True)
+    if campos:
+        try:
+            supabase.table("agenda_tipos_atendimento").update(campos).eq("id", tipo_id).eq("empresa_id", empresa_id).execute()
+        except APIError:
+            raise HTTPException(status_code=409, detail="Já existe um tipo de atendimento com esse nome.")
+    return _unico("agenda_tipos_atendimento", empresa_id, tipo_id, "Tipo de atendimento")
+
+
+def desativar_tipo(empresa_id: str, tipo_id: str) -> dict:
+    return atualizar_tipo(empresa_id, tipo_id, TipoUpdate(ativo=False))
+
+
+# ==========================================
+# CALENDÁRIO
+# ==========================================
+def _eventos_no_periodo(empresa_id: str, ini: datetime, fim: datetime) -> list[dict]:
+    return (supabase.table("agenda_eventos").select("*").eq("empresa_id", empresa_id)
+            .lt("inicio", fim.isoformat()).gt("fim", ini.isoformat()).order("inicio").execute().data or [])
+
+
+def calendario(empresa_id: str, inicio: date, fim: date) -> dict:
+    ini_dt = datetime.combine(inicio, datetime.min.time(), tzinfo=FUSO_BR)
+    fim_dt = datetime.combine(fim + timedelta(days=1), datetime.min.time(), tzinfo=FUSO_BR)
+    eventos = _eventos_no_periodo(empresa_id, ini_dt, fim_dt)
+
+    folgas = (supabase.table("escalas_folgas").select("id, usuario_id, tipo, data_inicio, data_fim, usuarios(nome)")
+              .eq("empresa_id", empresa_id).lte("data_inicio", fim.isoformat()).gte("data_fim", inicio.isoformat())
+              .order("data_inicio").execute().data or [])
+    folgas = [
+        {"id": f["id"], "usuario_id": f["usuario_id"], "usuario_nome": (f.get("usuarios") or {}).get("nome"),
+         "tipo": f["tipo"], "data_inicio": f["data_inicio"], "data_fim": f["data_fim"]}
+        for f in folgas
+    ]
+
+    # Sem campos financeiros de propósito: a agenda só precisa identificar o carro.
+    ordens = (supabase.table("ordens_servico")
+              .select("id, numero, status, data_abertura, clientes(nome), veiculos(placa, modelo)")
+              .eq("empresa_id", empresa_id).gte("data_abertura", ini_dt.isoformat()).lt("data_abertura", fim_dt.isoformat())
+              .order("data_abertura").execute().data or [])
+    ja_agendadas: set[str] = set()
+    if ordens:
+        refs = (supabase.table("agenda_eventos").select("os_id").eq("empresa_id", empresa_id).eq("tipo", "CHEGADA")
+                .in_("status", _ATIVOS).in_("os_id", [o["id"] for o in ordens]).execute().data or [])
+        ja_agendadas = {str(r["os_id"]) for r in refs}
+    sem_agendamento = [
+        {"id": o["id"], "numero": o["numero"], "placa": (o.get("veiculos") or {}).get("placa"),
+         "modelo": (o.get("veiculos") or {}).get("modelo"), "cliente_nome": (o.get("clientes") or {}).get("nome"),
+         "status": o["status"], "data_abertura": o["data_abertura"]}
+        for o in ordens if str(o["id"]) not in ja_agendadas
+    ]
+    return {"eventos": eventos, "sem_agendamento": sem_agendamento, "folgas": folgas, "feriados": []}
+
+
+# ==========================================
+# EVENTOS
+# ==========================================
+def _conflito(empresa_id: str, tipo: str, inicio: datetime, fim: datetime, cfg: dict, excluir_id: Optional[str]) -> None:
+    """409 com os avisos (lotado, fechado, bloqueado, feriado) para o front pedir confirmação."""
+    dia = datetime.combine(inicio.date(), datetime.min.time(), tzinfo=FUSO_BR)
+    eventos = _calculo([e for e in _eventos_no_periodo(empresa_id, dia, max(fim, dia + timedelta(days=1)))
+                        if str(e["id"]) != str(excluir_id)])
+    avisos = disp.avisos_encaixe(inicio, fim, cfg, eventos, feriado=False)  # feriados chegam em fase posterior
+    if tipo == "RESERVA":
+        avisos = [a for a in avisos if a in _AVISOS_RESERVA]
+    if not avisos:
+        return
+    if "LOTADO" in avisos:
+        n = disp.pico_ocupacao(inicio, fim, eventos)
+        mensagem = f"Este horário já tem {n} {'carro' if n == 1 else 'carros'}. Agendar mesmo assim?"
+    else:
+        mensagem = "Este horário está fora do funcionamento/bloqueado. Agendar mesmo assim?"
+    raise HTTPException(status_code=409, detail={"avisos": avisos, "mensagem": mensagem})
+
+
+def _duracao_padrao(empresa_id: str, tipo_atendimento_id) -> timedelta:
+    filtro = supabase.table("agenda_tipos_atendimento").select("duracao_min").eq("empresa_id", empresa_id)
+    filtro = filtro.eq("id", str(tipo_atendimento_id)) if tipo_atendimento_id else filtro.eq("ativo", True).order("ordem").limit(1)
+    achado = filtro.execute().data
+    return timedelta(minutes=achado[0]["duracao_min"] if achado else 60)
+
+
+def criar_evento(empresa_id: str, usuario: dict, dados: EventoCreate) -> dict:
+    garantir_da_empresa("agenda_tipos_atendimento", dados.tipo_atendimento_id, empresa_id, "Tipo de atendimento")
+    garantir_da_empresa("usuarios", dados.mecanico_id, empresa_id, "Mecânico")
+    garantir_da_empresa("ordens_servico", dados.os_id, empresa_id, "Ordem de serviço")
+
+    cfg = obter_config(empresa_id)
+    inicio = _dt(dados.inicio)
+    fim = _dt(dados.fim) if dados.fim else inicio + _duracao_padrao(empresa_id, dados.tipo_atendimento_id)
+    if dados.tipo in ("CHEGADA", "RESERVA") and not dados.forcar:
+        _conflito(empresa_id, dados.tipo, inicio, fim, cfg, None)
+
+    evento = dados.model_dump(exclude={"forcar", "inicio", "fim"}, mode="json", exclude_none=True)
+    evento.update(inicio=inicio.isoformat(), fim=fim.isoformat(), criado_por=str(usuario["id"]))
+    try:
+        if dados.tipo in ("CHEGADA", "RESERVA"):
+            # interno nunca recusa: a trava por empresa só serializa a gravação
+            res = supabase.rpc("agenda_inserir_evento", {
+                "p_empresa": empresa_id, "p_evento": evento, "p_vagas": cfg["vagas"], "p_recusar_lotado": False,
+            }).execute().data
+            novo_id = res["id"]
+        else:
+            novo_id = supabase.table("agenda_eventos").insert({**evento, "empresa_id": empresa_id}).execute().data[0]["id"]
+    except APIError as e:
+        _log.warning("Falha ao gravar evento da agenda: %s", e)
+        raise HTTPException(status_code=400, detail="Não foi possível gravar o agendamento. Confira os dados.")
+    return _unico("agenda_eventos", empresa_id, novo_id, "Evento")
+
+
+def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> dict:
+    atual = _unico("agenda_eventos", empresa_id, evento_id, "Evento")
+    campos = dados.model_dump(exclude_unset=True, exclude={"forcar", "liberar_agora", "inicio", "fim"}, mode="json")
+    garantir_da_empresa("agenda_tipos_atendimento", dados.tipo_atendimento_id, empresa_id, "Tipo de atendimento")
+    garantir_da_empresa("usuarios", dados.mecanico_id, empresa_id, "Mecânico")
+
+    ini_antigo, fim_antigo = _dt(atual["inicio"]), _dt(atual["fim"])
+    inicio = _dt(dados.inicio) if dados.inicio else ini_antigo
+    fim = _dt(dados.fim) if dados.fim else fim_antigo + (inicio - ini_antigo)  # remarcar mantém a duração
+    if dados.liberar_agora:
+        agora = agora_br()
+        if agora <= ini_antigo:  # ainda não começou: liberar é cancelar
+            campos["status"] = "CANCELADO"
+        else:
+            fim = agora
+    if fim <= inicio:
+        raise HTTPException(status_code=422, detail="O fim deve ser depois do início.")
+
+    status = campos.get("status", atual["status"])
+    reativou = status in _ATIVOS and atual["status"] not in _ATIVOS
+    mudou_tempo = (inicio, fim) != (ini_antigo, fim_antigo)
+    if atual["tipo"] in ("CHEGADA", "RESERVA") and status in _ATIVOS and (mudou_tempo or reativou) and not dados.forcar:
+        _conflito(empresa_id, atual["tipo"], inicio, fim, obter_config(empresa_id), evento_id)
+
+    if mudou_tempo:
+        campos.update(inicio=inicio.isoformat(), fim=fim.isoformat())
+    if campos:
+        campos["updated_at"] = agora_br().isoformat()
+        supabase.table("agenda_eventos").update(campos).eq("id", evento_id).eq("empresa_id", empresa_id).execute()
+    return _unico("agenda_eventos", empresa_id, evento_id, "Evento")
