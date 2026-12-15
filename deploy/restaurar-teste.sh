@@ -28,7 +28,8 @@ fi
 docker run -d --name "$nome" -e POSTGRES_PASSWORD=teste postgres:17-alpine >/dev/null
 for _ in $(seq 1 30); do docker exec "$nome" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
 sql() { docker exec -i "$nome" psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
-# O Supabase guarda as extensoes no schema "extensions"; as tabelas podem referenciar isso.
+# O dump recria o schema public e usa os papeis e o schema "extensions" do Supabase; prepara o Postgres vazio para isso.
+sql -c 'drop schema public cascade; create role anon nologin; create role authenticated nologin; create role service_role nologin;' >/dev/null
 sql -c 'create schema extensions; create extension "uuid-ossp" schema extensions; create extension pgcrypto schema extensions;' >/dev/null
 
 if ! docker exec -i "$nome" pg_restore --exit-on-error -U postgres -d postgres --no-owner --no-privileges < "$arq" 2> "$dir/erros.txt"; then
