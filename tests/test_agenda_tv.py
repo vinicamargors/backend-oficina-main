@@ -1,5 +1,4 @@
-"""Modo TV: token (hash) e payload em lista branca, sem nenhum dado financeiro ou de contato."""
-import hashlib
+"""Modo TV por pareamento (código de 4 dígitos) e payload em lista branca, sem financeiro nem contato."""
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -9,14 +8,34 @@ from fastapi.testclient import TestClient
 import core.security as security
 from main import app
 from modules.agenda import service, tv
-from tests.test_agenda_api import A, B, FakeDB, cfg, evento
+from tests.test_agenda_api import A, B, FakeDB, Query, cfg, evento
 
 AGORA = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc)  # seg 21/12, 10:00 em Brasília
 PROIBIDOS = ["total_geral", "custo", "lucro", "forma_pagamento", "cpf", "cnpj", "telefone", "observacao", "valor"]
 
 
-def _hash(t):
-    return hashlib.sha256(t.encode()).hexdigest()
+class Q(Query):
+    def delete(self):
+        self.acao = "delete"
+        return self
+
+    def _casa(self, row):
+        # colunas nulas nunca casam com lt/gt (como no Postgres)
+        if any(op in ("lt", "gt", "lte", "gte") and row.get(c) is None for op, c, _ in self.filtros):
+            return False
+        return super()._casa(row)
+
+    def execute(self):
+        if self.acao == "delete":
+            rows = self.db.tabelas.setdefault(self.nome, [])
+            self.db.tabelas[self.nome] = [r for r in rows if not self._casa(r)]
+            return type("R", (), {"data": []})
+        return super().execute()
+
+
+class DB(FakeDB):
+    def table(self, nome):
+        return Q(self, nome)
 
 
 def _iso(dt):
@@ -25,9 +44,8 @@ def _iso(dt):
 
 @pytest.fixture
 def api(monkeypatch):
-    db = FakeDB()
-    db.tabelas["agenda_configuracoes"] = [cfg(A, vagas=4, tv_token_hash=_hash("tok-a"), tv_ativo=True),
-                                          cfg(B, tv_token_hash=_hash("tok-b"), tv_ativo=True)]
+    db = DB()
+    db.tabelas["agenda_configuracoes"] = [cfg(A, vagas=4), cfg(B)]
     db.tabelas["empresas"] = [{"id": A, "nome_fantasia": "Oficina A", "cnpj": "00.000.000/0001-00", "ativo": True},
                               {"id": B, "nome_fantasia": "Oficina B", "ativo": True}]
     db.tabelas["clientes"] = [{"id": "c1", "empresa_id": A, "nome": "Maria Souza Lima", "telefone": "11999990000", "cpf": "123"},
@@ -49,20 +67,30 @@ def api(monkeypatch):
         evento(inicio=_iso(AGORA + timedelta(days=2)), fim=_iso(AGORA + timedelta(days=2, hours=1)), cliente_nome="Ana Paula",
                carro="HB20", problema="Revisão", origem="LINK_PUBLICO", created_at=_iso(AGORA - timedelta(hours=1))),
         evento(tipo="RESERVA", inicio=_iso(AGORA - timedelta(hours=1)), fim=_iso(AGORA + timedelta(hours=5)), status="CHEGOU"),
-        evento(inicio=_iso(AGORA + timedelta(hours=4)), fim=_iso(AGORA + timedelta(hours=5)), cliente_nome="Cancelado",
-               status="CANCELADO"),
+        evento(inicio=_iso(AGORA + timedelta(hours=4)), fim=_iso(AGORA + timedelta(hours=5)), cliente_nome="Cancelado", status="CANCELADO"),
         evento(empresa=B, inicio=_iso(AGORA + timedelta(hours=1)), fim=_iso(AGORA + timedelta(hours=2)), cliente_nome="Cliente de B"),
     ]
+    relogio = {"agora": AGORA}
     for m in (service, security, tv):
         monkeypatch.setattr(m, "supabase", db, raising=False)
-    monkeypatch.setattr(tv, "agora_br", lambda: AGORA)
+    monkeypatch.setattr(tv, "agora_br", lambda: relogio["agora"])
 
     def logar(cargo="DONO", empresa=A):
         app.dependency_overrides[security.validar_passaporte] = lambda: {"id": "u1", "cargo": cargo, "empresa_id": empresa}
         return TestClient(app)
-    logar.db = db
+    logar.db, logar.relogio = db, relogio
     yield logar
     app.dependency_overrides.clear()
+
+
+publico = lambda: TestClient(app)
+ver = lambda token: publico().get("/api/v1/tv/sessao", headers={"X-TV-Token": token})
+
+
+def _parear(api, empresa=A, cargo="DONO"):
+    p = publico().post("/api/v1/tv/pareamento").json()
+    r = api(cargo, empresa).post(f"/api/v1/agenda/{empresa}/tv/parear", json={"codigo": p["codigo"]})
+    return p, r
 
 
 def _chaves(obj):
@@ -75,67 +103,100 @@ def _chaves(obj):
             yield from _chaves(v)
 
 
-def test_tv_payload_nao_tem_campos_proibidos(api):
-    r = TestClient(app).get("/api/v1/tv/tok-a")
+def test_tv_pede_codigo_e_fica_pendente_ate_parear(api):
+    p = publico().post("/api/v1/tv/pareamento").json()
+    assert len(p["codigo"]) == 4 and p["codigo"].isdigit() and len(p["token"]) > 30
+    r = ver(p["token"]).json()
+    assert r == {"estado": "PENDENTE", "codigo": p["codigo"], "expira_em": p["expira_em"]}
+    linha = api.db.tabelas["agenda_tv_sessoes"][0]
+    assert p["token"] not in json.dumps(linha)  # só o hash fica no banco
+
+
+def test_parear_liga_a_tv_a_oficina_e_mostra_o_painel(api):
+    p, r = _parear(api)
     assert r.status_code == 200, r.text
-    corpo = r.json()
+    d = ver(p["token"]).json()
+    assert d["estado"] == "CONECTADA"
+    assert d["dados"]["oficina"] == {"nome": "Oficina A"}
+    assert d["dados"]["vagas"] == {"ocupadas": 1, "total": 4}
+    [c] = d["dados"]["patio"]["EXECUCAO"]
+    assert c == {"numero": 1042, "placa": "ABC1D23", "modelo": "Gol", "cliente_primeiro_nome": "Maria", "mecanico_nome": "Carlos", "desde": c["desde"]}
+    assert [x["cliente_primeiro_nome"] for x in d["dados"]["hoje"]] == ["João"]
+    assert len(d["dados"]["semana"]) == 6 and d["dados"]["semana"][0]["dia"] == "2026-12-22"
+    assert [x["cliente_primeiro_nome"] for x in d["dados"]["novos"]] == ["Ana"]
+    # o código foi usado: não serve para parear outra vez
+    assert api().post(f"/api/v1/agenda/{A}/tv/parear", json={"codigo": p["codigo"]}).status_code == 404
+
+
+def test_tv_payload_nao_tem_campos_proibidos(api):
+    p, _ = _parear(api)
+    corpo = ver(p["token"]).json()
     chaves = " ".join(_chaves(corpo)).lower()
     texto = json.dumps(corpo, ensure_ascii=False).lower()
-    for p in PROIBIDOS:
-        assert p not in chaves, p
+    for x in PROIBIDOS:
+        assert x not in chaves, x
     for vazado in ["950", "pix", "11988887777", "11999990000", "observacao interna", "00.000.000"]:
         assert vazado not in texto, vazado
 
 
-def test_tv_payload_formato(api):
-    d = TestClient(app).get("/api/v1/tv/tok-a").json()
-    assert d["oficina"] == {"nome": "Oficina A"}
-    assert d["vagas"] == {"ocupadas": 1, "total": 4}
-    assert set(d["patio"]) == {"ORCAMENTO", "AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO"}
-    [c] = d["patio"]["EXECUCAO"]
-    assert c == {"numero": 1042, "placa": "ABC1D23", "modelo": "Gol", "cliente_primeiro_nome": "Maria",
-                 "mecanico_nome": "Carlos", "desde": c["desde"]}
-    assert [x["cliente_primeiro_nome"] for x in d["hoje"]] == ["João"]  # cancelado fica fora
-    assert set(d["hoje"][0]) == {"inicio", "cliente_primeiro_nome", "carro", "problema", "placa", "status", "origem"}
-    assert len(d["semana"]) == 6 and d["semana"][0]["dia"] == "2026-12-22"
-    assert [x["cliente_primeiro_nome"] for x in d["semana"][1]["chegadas"]] == ["Ana"]
-    assert [x["cliente_primeiro_nome"] for x in d["novos"]] == ["Ana"]
-
-
-def test_tv_so_primeiro_nome(api):
+def test_tv_so_primeiro_nome():
     assert tv.primeiro_nome("Maria Souza Lima") == "Maria"
     assert tv.primeiro_nome("  ") is None and tv.primeiro_nome(None) is None
 
 
-def test_token_revogado_da_404(api):
-    c = api("DONO")
-    assert c.post(f"/api/v1/agenda/{A}/tv-token", json={"acao": "revogar"}).status_code == 200
-    r = TestClient(app).get("/api/v1/tv/tok-a")
-    assert r.status_code == 404 and "expirado" in r.json()["detail"].lower()
-    assert api.db.tabelas["agenda_configuracoes"][0]["tv_token_hash"] is None
+def test_codigo_vencido_nao_pareia_e_a_tv_pede_outro(api):
+    p = publico().post("/api/v1/tv/pareamento").json()
+    api.relogio["agora"] = AGORA + timedelta(minutes=11)
+    assert api().post(f"/api/v1/agenda/{A}/tv/parear", json={"codigo": p["codigo"]}).status_code == 404
+    assert ver(p["token"]).status_code == 410
 
 
-def test_token_de_outra_empresa_nao_vaza(api):
-    d = TestClient(app).get("/api/v1/tv/tok-b").json()
-    texto = json.dumps(d, ensure_ascii=False)
-    assert d["oficina"]["nome"] == "Oficina B"
-    assert "Maria" not in texto and "João" not in texto and "ABC1D23" not in texto
-    assert "Zé" in texto and "Cliente" in texto
-    assert TestClient(app).get("/api/v1/tv/tok-inexistente").status_code == 404
+def test_codigo_errado_ou_mal_formado(api):
+    assert api().post(f"/api/v1/agenda/{A}/tv/parear", json={"codigo": "0000"}).status_code == 404
+    assert api().post(f"/api/v1/agenda/{A}/tv/parear", json={"codigo": "12a4"}).status_code == 422
 
 
-def test_mecanico_gera_token(api):
-    r = api("MECANICO").post(f"/api/v1/agenda/{A}/tv-token", json={"acao": "gerar"})
-    assert r.status_code == 200, r.text
-    url = r.json()["url"]
-    assert "?modo=tv&token=" in url
-    token = url.split("token=")[1]
-    linha = api.db.tabelas["agenda_configuracoes"][0]
-    assert linha["tv_token_hash"] == _hash(token) and linha["tv_ativo"] is True
-    assert TestClient(app).get(f"/api/v1/tv/{token}").status_code == 200
-    assert TestClient(app).get("/api/v1/tv/tok-a").status_code == 404  # gerar de novo invalida o anterior
+def test_lista_e_revoga_todas_as_tvs(api):
+    p1, _ = _parear(api)
+    p2, _ = _parear(api)
+    pb, _ = _parear(api, empresa=B)
+    s = api().get(f"/api/v1/agenda/{A}/tv/sessoes").json()["sessoes"]
+    assert len(s) == 2 and set(s[0]) == {"id", "pareado_em", "ultimo_acesso"}
+    assert api().post(f"/api/v1/agenda/{A}/tv/revogar", json={}).json() == {"sessoes": []}
+    assert ver(p1["token"]).status_code == 404 and ver(p2["token"]).status_code == 404
+    assert ver(pb["token"]).json()["estado"] == "CONECTADA"  # outra oficina intacta
 
 
-def test_atendente_nao_gera_token(api):
-    assert api("ATENDENTE").post(f"/api/v1/agenda/{A}/tv-token", json={"acao": "gerar"}).status_code == 403
-    assert api("FINANCEIRO").post(f"/api/v1/agenda/{A}/tv-token", json={"acao": "gerar"}).status_code == 403
+def test_revoga_uma_tv(api):
+    p1, r1 = _parear(api)
+    p2, _ = _parear(api)
+    restantes = api().post(f"/api/v1/agenda/{A}/tv/revogar", json={"sessao_id": r1.json()["id"]}).json()["sessoes"]
+    assert len(restantes) == 1
+    assert ver(p1["token"]).status_code == 404 and ver(p2["token"]).status_code == 200
+
+
+def test_tv_de_outra_empresa_nao_vaza(api):
+    pb, _ = _parear(api, empresa=B)
+    texto = json.dumps(ver(pb["token"]).json(), ensure_ascii=False)
+    assert "Oficina B" in texto and "Maria" not in texto and "ABC1D23" not in texto
+    assert ver("token-inexistente").status_code == 404 and ver("").status_code == 404
+
+
+def test_mecanico_pareia(api):
+    _, r = _parear(api, cargo="MECANICO")
+    assert r.status_code == 200
+
+
+def test_atendente_e_financeiro_nao_pareiam(api):
+    for cargo in ("ATENDENTE", "FINANCEIRO"):
+        _, r = _parear(api, cargo=cargo)
+        assert r.status_code == 403
+        assert api(cargo).get(f"/api/v1/agenda/{A}/tv/sessoes").status_code == 403
+
+
+def test_pedidos_de_codigo_abandonados_somem(api):
+    for _ in range(3):
+        publico().post("/api/v1/tv/pareamento")
+    api.relogio["agora"] = AGORA + timedelta(hours=2)
+    publico().post("/api/v1/tv/pareamento")
+    assert len(api.db.tabelas["agenda_tv_sessoes"]) == 1

@@ -164,5 +164,9 @@ class ChegouRequest(BaseModel):
         return v
 
 
-class TvTokenRequest(BaseModel):
-    acao: Literal["gerar", "revogar"]
+class TvParearRequest(BaseModel):
+    codigo: str = Field(..., pattern=r"^[0-9]{4}$")
+
+
+class TvRevogarRequest(BaseModel):
+    sessao_id: Optional[UUID] = None  # sem id: desconecta todas as TVs da oficina

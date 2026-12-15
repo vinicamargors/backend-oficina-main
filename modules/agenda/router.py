@@ -1,7 +1,7 @@
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 
 from core.security import exigir_cargos, validar_passaporte
 from . import schemas, service, tv
@@ -59,13 +59,29 @@ def post_chegou(empresa_id: UUID, evento_id: UUID, dados: schemas.ChegouRequest,
     return service.chegou(str(empresa_id), str(evento_id), usuario, dados)
 
 
-@router.post("/{empresa_id}/tv-token", dependencies=[Depends(exigir_cargos("DONO", "master", "MECANICO"))])
-def post_tv_token(empresa_id: UUID, dados: schemas.TvTokenRequest):
-    return tv.gerar_token(str(empresa_id)) if dados.acao == "gerar" else tv.revogar_token(str(empresa_id))
+_tv = Depends(exigir_cargos("DONO", "master", "MECANICO"))
 
 
-@tv_publico_router.get("/{token}")
-def get_tv(token: str):
-    if len(token) > 100:
-        raise HTTPException(status_code=404, detail="Link da TV expirado. Gere um novo na Agenda.")
-    return tv.payload(token)
+@router.post("/{empresa_id}/tv/parear")
+def post_tv_parear(empresa_id: UUID, dados: schemas.TvParearRequest, usuario: dict = _tv):
+    return tv.parear(str(empresa_id), usuario, dados.codigo)
+
+
+@router.get("/{empresa_id}/tv/sessoes", dependencies=[_tv])
+def get_tv_sessoes(empresa_id: UUID):
+    return {"sessoes": tv.listar_sessoes(str(empresa_id))}
+
+
+@router.post("/{empresa_id}/tv/revogar", dependencies=[_tv])
+def post_tv_revogar(empresa_id: UUID, dados: schemas.TvRevogarRequest):
+    return tv.revogar(str(empresa_id), str(dados.sessao_id) if dados.sessao_id else None)
+
+
+@tv_publico_router.post("/pareamento")
+def post_tv_pareamento():
+    return tv.novo_pareamento()
+
+
+@tv_publico_router.get("/sessao")
+def get_tv_sessao(x_tv_token: str = Header("", max_length=100)):
+    return tv.sessao(x_tv_token)
