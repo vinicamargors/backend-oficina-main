@@ -162,3 +162,7 @@ class ChegouRequest(BaseModel):
         if not v.strip():
             raise ValueError("Informe a placa do carro.")
         return v
+
+
+class TvTokenRequest(BaseModel):
+    acao: Literal["gerar", "revogar"]
