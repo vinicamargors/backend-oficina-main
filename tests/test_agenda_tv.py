@@ -200,3 +200,24 @@ def test_pedidos_de_codigo_abandonados_somem(api):
     api.relogio["agora"] = AGORA + timedelta(hours=2)
     publico().post("/api/v1/tv/pareamento")
     assert len(api.db.tabelas["agenda_tv_sessoes"]) == 1
+
+
+def test_patio_da_tv_segue_o_periodo_padrao_do_radar(monkeypatch):
+    from modules.agenda import tv
+    chamadas = []
+
+    class Q:
+        def __getattr__(self, nome):
+            def f(*a, **k):
+                chamadas.append((nome, a))
+                return self
+            return f
+
+        def execute(self):
+            return type("R", (), {"data": []})()
+
+    monkeypatch.setattr(tv, "supabase", type("S", (), {"table": lambda self, t: Q()})())
+    tv.payload("emp")
+    hoje = tv.agora_br().astimezone(tv.FUSO_BR).date()
+    inicio = tv.datetime.combine(hoje - tv.timedelta(days=6), tv.datetime.min.time(), tv.FUSO_BR)
+    assert ("gte", ("data_abertura", inicio.isoformat())) in chamadas
