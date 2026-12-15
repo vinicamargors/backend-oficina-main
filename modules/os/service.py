@@ -56,7 +56,9 @@ def listar_os(
     query = query.eq("empresa_id", empresa_id)
 
     if status:
-        query = query.eq("status", status.upper())
+        etapas = [s.strip().upper() for s in status.split(",") if s.strip()]
+        # Vários status separados por vírgula: usado pelo Radar ("ordens abertas fora do período").
+        query = query.in_("status", etapas) if len(etapas) > 1 else query.eq("status", etapas[0])
     if cliente_id:
         query = query.eq("cliente_id", cliente_id)
     if veiculo_id:
