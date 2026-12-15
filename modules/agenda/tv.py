@@ -1,6 +1,6 @@
-"""Modo TV: link por token (só o hash fica no banco) e payload montado em lista branca, sem financeiro nem contato."""
+"""Modo TV por pareamento: a TV pede um código de 4 dígitos, alguém logado o digita e a sessão passa a ser da oficina.
+O token da TV nunca é guardado (só o hash). O payload é montado em lista branca, sem financeiro nem contato."""
 import hashlib
-import os
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
@@ -9,11 +9,13 @@ from fastapi import HTTPException
 
 from core.database import supabase
 from core.tempo import FUSO_BR, agora_br
-from .service import obter_config
 
 ETAPAS = ["ORCAMENTO", "AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO"]
 _ATIVOS = {"CONFIRMADO", "CHEGOU"}
-_EXPIRADO = "Link da TV expirado. Gere um novo na Agenda."
+_VALIDADE_CODIGO = timedelta(minutes=10)
+_DESCONECTADA = "Esta TV foi desconectada. Abra /tv para gerar um novo código."
+_CODIGO_INVALIDO = "Código não encontrado ou expirado. Confira o código na tela da TV."
+_T = "agenda_tv_sessoes"
 
 
 def _hash(token: str) -> str:
@@ -25,22 +27,72 @@ def primeiro_nome(nome: Optional[str]) -> Optional[str]:
     return partes[0] if partes else None
 
 
-def gerar_token(empresa_id: str) -> dict:
-    obter_config(empresa_id)  # garante a linha da configuração
+def _dt(v) -> datetime:
+    return v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+
+
+# ---------- pareamento ----------
+
+def novo_pareamento() -> dict:
+    agora = agora_br()
+    # pedidos de código abandonados não acumulam: some o que expirou há mais de 1 h e nunca foi pareado
+    pendentes = supabase.table(_T).select("id, codigo_expira, empresa_id").lt("codigo_expira", agora.isoformat()).execute().data or []
+    velhos = [p["id"] for p in pendentes if not p.get("empresa_id") and _dt(p["codigo_expira"]) < agora - timedelta(hours=1)]
+    if velhos:
+        supabase.table(_T).delete().in_("id", velhos).execute()
+    ativos = {p["codigo"] for p in (supabase.table(_T).select("codigo, empresa_id").gt("codigo_expira", agora.isoformat()).execute().data or [])
+              if not p.get("empresa_id")}
+    codigo = next(c for c in (f"{secrets.randbelow(10_000):04d}" for _ in range(50)) if c not in ativos)
     token = secrets.token_urlsafe(32)
-    supabase.table("agenda_configuracoes").update({"tv_token_hash": _hash(token), "tv_ativo": True}).eq("empresa_id", empresa_id).execute()
-    base = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
-    return {"url": f"{base}/?modo=tv&token={token}"}
+    expira = agora + _VALIDADE_CODIGO
+    supabase.table(_T).insert({"token_hash": _hash(token), "codigo": codigo, "codigo_expira": expira.isoformat()}).execute()
+    return {"codigo": codigo, "token": token, "expira_em": expira.isoformat()}
 
 
-def revogar_token(empresa_id: str) -> dict:
-    supabase.table("agenda_configuracoes").update({"tv_token_hash": None, "tv_ativo": False}).eq("empresa_id", empresa_id).execute()
-    return {"ok": True}
+def parear(empresa_id: str, usuario: dict, codigo: str) -> dict:
+    agora = agora_br()
+    achadas = [s for s in (supabase.table(_T).select("id, empresa_id, codigo_expira, revogado_em").eq("codigo", codigo).execute().data or [])
+               if not s.get("empresa_id") and not s.get("revogado_em") and s.get("codigo_expira") and _dt(s["codigo_expira"]) > agora]
+    if not achadas:
+        raise HTTPException(status_code=404, detail=_CODIGO_INVALIDO)
+    sid = achadas[0]["id"]
+    supabase.table(_T).update({"empresa_id": empresa_id, "pareado_por": usuario.get("id"), "pareado_em": agora.isoformat(),
+                               "codigo": None, "codigo_expira": None}).eq("id", sid).execute()
+    return {"id": sid}
 
 
-def _dt(v: str) -> datetime:
-    return datetime.fromisoformat(v.replace("Z", "+00:00"))
+def listar_sessoes(empresa_id: str) -> list[dict]:
+    rows = supabase.table(_T).select("id, pareado_em, ultimo_acesso, revogado_em").eq("empresa_id", empresa_id).order("pareado_em").execute().data or []
+    return [{"id": r["id"], "pareado_em": r.get("pareado_em"), "ultimo_acesso": r.get("ultimo_acesso")} for r in rows if not r.get("revogado_em")]
 
+
+def revogar(empresa_id: str, sessao_id: Optional[str]) -> dict:
+    q = supabase.table(_T).update({"revogado_em": agora_br().isoformat()}).eq("empresa_id", empresa_id)
+    if sessao_id:
+        q = q.eq("id", sessao_id)
+    q.execute()
+    return {"sessoes": listar_sessoes(empresa_id)}
+
+
+def sessao(token: str) -> dict:
+    """O que a TV vê: aguardando o código ou o painel. 404 = desconectada; 410 = código venceu sem parear."""
+    rows = supabase.table(_T).select("id, empresa_id, codigo, codigo_expira, revogado_em").eq("token_hash", _hash(token or "")).execute().data or []
+    if not rows or rows[0].get("revogado_em"):
+        raise HTTPException(status_code=404, detail=_DESCONECTADA)
+    s = rows[0]
+    agora = agora_br()
+    if not s.get("empresa_id"):
+        if not s.get("codigo_expira") or _dt(s["codigo_expira"]) <= agora:
+            raise HTTPException(status_code=410, detail="O código venceu. Gerando outro…")
+        return {"estado": "PENDENTE", "codigo": s["codigo"], "expira_em": s["codigo_expira"]}
+    emp = supabase.table("empresas").select("ativo").eq("id", str(s["empresa_id"])).execute().data or []
+    if not emp or not emp[0].get("ativo"):
+        raise HTTPException(status_code=404, detail=_DESCONECTADA)
+    supabase.table(_T).update({"ultimo_acesso": agora.isoformat()}).eq("id", s["id"]).execute()
+    return {"estado": "CONECTADA", "dados": payload(str(s["empresa_id"]))}
+
+
+# ---------- painel ----------
 
 def _por_id(tabela: str, cols: str, ids: set, empresa_id: str) -> dict:
     ids = {str(i) for i in ids if i}
@@ -55,16 +107,9 @@ def _chegada(e: dict) -> dict:
             "problema": e.get("problema"), "placa": e.get("placa"), "status": e["status"], "origem": e.get("origem") or "OFICINA"}
 
 
-def payload(token: str) -> dict:
-    cfgs = (supabase.table("agenda_configuracoes").select("empresa_id, vagas, tv_ativo")
-            .eq("tv_token_hash", _hash(token)).execute().data or [])
-    if not cfgs or not cfgs[0].get("tv_ativo"):
-        raise HTTPException(status_code=404, detail=_EXPIRADO)
-    cfg = cfgs[0]
-    empresa_id = str(cfg["empresa_id"])
-    emp = supabase.table("empresas").select("nome_fantasia, ativo").eq("id", empresa_id).execute().data or []
-    if not emp or not emp[0].get("ativo"):
-        raise HTTPException(status_code=404, detail=_EXPIRADO)
+def payload(empresa_id: str) -> dict:
+    cfg = (supabase.table("agenda_configuracoes").select("vagas").eq("empresa_id", empresa_id).execute().data or [{"vagas": 1}])[0]
+    emp = supabase.table("empresas").select("nome_fantasia").eq("id", empresa_id).execute().data or [{}]
 
     agora = agora_br()
     hoje = agora.astimezone(FUSO_BR).date()
@@ -98,7 +143,7 @@ def payload(token: str) -> dict:
     novos = [_chegada(e) for e in chegadas if e.get("origem") == "LINK_PUBLICO" and e.get("created_at") and _dt(e["created_at"]) >= corte]
 
     return {
-        "oficina": {"nome": emp[0]["nome_fantasia"]},
+        "oficina": {"nome": emp[0].get("nome_fantasia")},
         "agora": agora.isoformat(),
         "vagas": {"ocupadas": ocupadas, "total": cfg["vagas"]},
         "patio": patio,
