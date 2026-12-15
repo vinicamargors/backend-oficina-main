@@ -15,7 +15,7 @@ def dia_semana(d: date) -> int:
 
 
 def _em(d: date, hhmm: str) -> datetime:
-    h, m = map(int, hhmm.split(":"))
+    h, m = map(int, hhmm[:5].split(":"))  # aceita "08:00" e "08:00:00"
     return datetime.combine(d, time(h, m), tzinfo=FUSO_BR)
 
 
@@ -42,6 +42,11 @@ def _subtrair(intervalos: list[Intervalo], corte: Intervalo) -> list[Intervalo]:
     return saida
 
 
+def _exigir_aware(*momentos: datetime) -> None:
+    if any(m.tzinfo is None for m in momentos):
+        raise ValueError("datetime sem fuso: use datetimes aware (America/Sao_Paulo)")
+
+
 def janelas_abertas(d: date, grade: dict, eventos: list[dict], feriado: bool, trabalhar_feriados: bool) -> list[Intervalo]:
     g = grade.get(str(dia_semana(d))) or {}
     janelas: list[Intervalo] = []
@@ -51,12 +56,14 @@ def janelas_abertas(d: date, grade: dict, eventos: list[dict], feriado: bool, tr
             janelas = _subtrair(janelas, (_em(d, g["almoco_inicio"]), _em(d, g["almoco_fim"])))
     dia = (_em(d, "00:00"), _em(d + timedelta(days=1), "00:00"))
     for e in eventos:
-        if e["tipo"] == "BLOQUEIO" and e["inicio"] < dia[1] and e["fim"] > dia[0]:
-            janelas = _subtrair(janelas, (e["inicio"], e["fim"]))
-    for e in eventos:
         if e["tipo"] == "ABERTURA" and e["inicio"] < dia[1] and e["fim"] > dia[0]:
             janelas.append((max(e["inicio"], dia[0]), min(e["fim"], dia[1])))
-    return _unir(janelas)
+    janelas = _unir(janelas)
+    # BLOQUEIO vence tudo (inclusive ABERTURA): é subtraído por último
+    for e in eventos:
+        if e["tipo"] == "BLOQUEIO" and e["inicio"] < dia[1] and e["fim"] > dia[0]:
+            janelas = _subtrair(janelas, (e["inicio"], e["fim"]))
+    return janelas
 
 
 def pico_ocupacao(inicio: datetime, fim: datetime, eventos: list[dict]) -> int:
@@ -73,6 +80,7 @@ def horarios_livres(
     d: date, duracao_min: int, cfg: dict, eventos: list[dict], agora: datetime,
     feriado: bool = False, passo_min: int = 30,
 ) -> list[str]:
+    _exigir_aware(agora)
     agora = agora.astimezone(FUSO_BR)
     if d > agora.date() + timedelta(days=cfg["janela_max_dias"]):
         return []
@@ -90,6 +98,9 @@ def horarios_livres(
 
 
 def avisos_encaixe(inicio: datetime, fim: datetime, cfg: dict, eventos: list[dict], feriado: bool) -> list[str]:
+    """Pensada para um único slot de CHEGADA; RESERVA que atravessa almoço ou meia-noite sempre dá FECHADO
+    (quem trata RESERVA é o chamador)."""
+    _exigir_aware(inicio, fim)
     avisos: list[str] = []
     if pico_ocupacao(inicio, fim, eventos) >= cfg["vagas"]:
         avisos.append("LOTADO")

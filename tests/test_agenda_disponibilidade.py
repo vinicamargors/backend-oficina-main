@@ -1,5 +1,7 @@
 from datetime import date, datetime, timedelta
 
+import pytest
+
 from core.tempo import FUSO_BR
 from modules.agenda.disponibilidade import (
     avisos_encaixe, dia_semana, horarios_livres, janelas_abertas, pico_ocupacao, status_dia,
@@ -34,6 +36,15 @@ def livres(d, eventos=(), agora=AGORA, feriado=False, dur=60):
     return horarios_livres(d, dur, CFG, list(eventos), agora, feriado)
 
 
+def slots(ini, fim):
+    """HH:MM de ini a fim (inclusive), de 30 em 30."""
+    t, saida = dt(SEG, ini), []
+    while t <= dt(SEG, fim):
+        saida.append(t.strftime("%H:%M"))
+        t += timedelta(minutes=30)
+    return saida
+
+
 def test_dia_semana_domingo_e_zero():
     assert dia_semana(DOM) == 0 and dia_semana(SEG) == 1 and dia_semana(date(2026, 12, 19)) == 6
 
@@ -52,8 +63,8 @@ def test_domingo_fechado():
 
 def test_lotado_com_4_chegadas_no_mesmo_horario():
     r = livres(SEG, [ev("CHEGADA", SEG, "09:00", "10:00")] * 4)
-    assert "09:00" not in r and "09:30" not in r
-    assert "10:00" in r and "08:00" in r
+    # 08:30 também cai: [08:30, 09:30) encosta nas 4 chegadas
+    assert r == ["08:00", "10:00", "10:30", "11:00"] + slots("13:00", "17:00")
 
 
 def test_reserva_de_varios_dias_ocupa_todos_os_dias():
@@ -71,8 +82,7 @@ def test_cancelada_nao_ocupa():
 
 def test_bloqueio_de_faixa_remove_so_a_faixa():
     r = livres(SEG, [ev("BLOQUEIO", SEG, "14:00", "16:00")])
-    assert not {"13:30", "14:00", "14:30", "15:00", "15:30"} & set(r)
-    assert "13:00" in r and "16:00" in r
+    assert r == slots("08:00", "11:00") + ["13:00", "16:00", "16:30", "17:00"]
 
 
 def test_antecedencia_e_janela():
@@ -80,6 +90,53 @@ def test_antecedencia_e_janela():
     assert livres(SEG, agora=agora)[0] == "13:00"
     assert livres(SEG + timedelta(days=45), agora=agora) != []
     assert livres(SEG + timedelta(days=46), agora=agora) == []
+
+
+def test_antecedencia_na_borda():
+    assert livres(SEG, agora=dt(SEG, "06:00"))[0] == "08:00"
+    assert livres(SEG, agora=dt(SEG, "06:01"))[0] == "08:30"
+
+
+def test_fechamento_17_30():
+    assert livres(SEG)[-1] == "17:00" and "17:30" not in livres(SEG)
+    assert livres(SEG, dur=30)[-1] == "17:30"
+
+
+def test_bloqueio_vence_abertura_em_feriado():
+    evs = [ev("ABERTURA", SEG, "08:00", "18:00"), ev("BLOQUEIO", SEG, "14:00", "16:00")]
+    # a ABERTURA reabre o almoço; o BLOQUEIO tira 14:00..15:30 mesmo assim
+    assert livres(SEG, evs, feriado=True) == slots("08:00", "13:00") + ["16:00", "16:30", "17:00"]
+
+
+def test_bloqueio_do_dia_inteiro_vence_abertura():
+    evs = [ev("ABERTURA", SEG, "08:00", "18:00"), ev("BLOQUEIO", SEG, "00:00", "00:00", d_fim=TER)]
+    assert janelas_abertas(SEG, CFG["grade_semanal"], evs, True, False) == []
+    assert livres(SEG, evs, feriado=True) == []
+
+
+def test_hora_com_segundos_na_grade():
+    grade = {"1": {**_DIA, "inicio": "08:00:00", "fim": "10:00:00", "almoco_inicio": None, "almoco_fim": None}}
+    assert janelas_abertas(SEG, grade, [], False, False) == [(dt(SEG, "08:00"), dt(SEG, "10:00"))]
+
+
+def test_pico_e_o_maximo_real_e_nao_a_soma():
+    dom = date(2026, 12, 20)
+    cfg = {**CFG, "vagas": 2}
+    evs = [ev("ABERTURA", dom, "09:00", "12:00")] + [
+        ev("CHEGADA", dom, a, b) for a, b in [("09:00", "10:00"), ("10:00", "11:00"), ("11:00", "12:00")]
+    ]
+    assert pico_ocupacao(dt(dom, "09:00"), dt(dom, "12:00"), evs) == 1
+    assert horarios_livres(dom, 180, cfg, evs, AGORA) == ["09:00"]
+
+
+def test_datetime_sem_fuso_levanta_erro():
+    ingenuo = datetime(2026, 12, 14, 9, 0)
+    with pytest.raises(ValueError):
+        horarios_livres(SEG, 60, CFG, [], ingenuo)
+    with pytest.raises(ValueError):
+        avisos_encaixe(ingenuo, dt(SEG, "10:00"), CFG, [], False)
+    with pytest.raises(ValueError):
+        avisos_encaixe(dt(SEG, "09:00"), ingenuo, CFG, [], False)
 
 
 def test_abertura_libera_feriado():
@@ -111,6 +168,6 @@ def test_avisos_encaixe():
     assert avisos_encaixe(dt(SEG, "09:00"), dt(SEG, "10:00"), CFG, quatro, False) == ["LOTADO"]
     assert avisos_encaixe(dt(DOM, "09:00"), dt(DOM, "10:00"), CFG, [], False) == ["FECHADO"]
     bloq = [ev("BLOQUEIO", SEG, "14:00", "16:00")]
-    assert "BLOQUEADO" in avisos_encaixe(dt(SEG, "14:30"), dt(SEG, "15:30"), CFG, bloq, False)
+    assert avisos_encaixe(dt(SEG, "14:30"), dt(SEG, "15:30"), CFG, bloq, False) == ["FECHADO", "BLOQUEADO"]
     assert avisos_encaixe(dt(SEG, "14:30"), dt(SEG, "15:30"), CFG, [], False) == []
     assert avisos_encaixe(dt(SEG, "09:00"), dt(SEG, "10:00"), CFG, [], True) == ["FECHADO", "FERIADO"]
