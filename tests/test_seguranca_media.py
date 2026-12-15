@@ -36,7 +36,7 @@ def test_xc39_dono_nao_altera_ou_desativa_master(monkeypatch):
     assert exc.value.status_code == 403
 
 
-def test_fd8d_e_f2b6_trava_os_paga_e_mecanico_nao_marca_pago(monkeypatch):
+def test_fd8d_trava_os_paga_e_mecanico_pode_marcar_pago(monkeypatch):
     def fake_table(nome):
         t = SimpleNamespace(
             select=lambda *a: t,
@@ -50,7 +50,7 @@ def test_fd8d_e_f2b6_trava_os_paga_e_mecanico_nao_marca_pago(monkeypatch):
         os_svc.atualizar_os("os1", "emp1", OSUpdate(descricao_problema="edit"), usuario={"cargo": "DONO"})
     assert exc1.value.status_code == 409
 
-    # MECANICO nao pode marcar OS como PAGO mesmo quando em ORCAMENTO
+    # MECANICO pode marcar como PAGO (decisao de 15/12/2026); pular etapa segue barrado pela regra de transicao, nao pelo cargo
     def fake_table_orc(nome):
         t = SimpleNamespace(
             select=lambda *a: t,
@@ -62,7 +62,7 @@ def test_fd8d_e_f2b6_trava_os_paga_e_mecanico_nao_marca_pago(monkeypatch):
     monkeypatch.setattr(os_svc, "supabase", SimpleNamespace(table=fake_table_orc))
     with pytest.raises(HTTPException) as exc2:
         os_svc.atualizar_os("os1", "emp1", OSUpdate(status="PAGO"), usuario={"cargo": "MECANICO"})
-    assert exc2.value.status_code == 403
+    assert exc2.value.status_code != 403
 
     monkeypatch.setattr(os_svc, "supabase", SimpleNamespace(table=fake_table))
     with pytest.raises(HTTPException) as exc3:
