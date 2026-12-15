@@ -25,7 +25,7 @@ def _agora() -> datetime:
 
 def gerar_convite(empresa_id: str, dados: ConviteCreate, criado_por: str) -> dict:
     tel = limpar_telefone(dados.telefone) or None
-    _garantir_telefone_unico(tel)
+    _garantir_telefone_unico(tel, empresa_id)
     token = secrets.token_urlsafe(32)
     expira = _agora() + timedelta(hours=VALIDADE_HORAS)
     supabase.table("convites_equipe").insert({
