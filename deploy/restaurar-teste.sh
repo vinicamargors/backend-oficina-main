@@ -17,7 +17,7 @@ if [ -z "$arq" ]; then
   : "${BACKUP_BUCKET:?falta BACKUP_BUCKET no segredo do Vault}"
   ns="$(/opt/oci/bin/oci os ns get --auth instance_principal --query data --raw-output)"
   ultimo="$(/opt/oci/bin/oci os object list --auth instance_principal --namespace-name "$ns" --bucket-name "$BACKUP_BUCKET" \
-    --prefix mecanify/ --all --query 'max(data[*].name)' --raw-output)"
+    --prefix mecanify/ --all --query "max(data[?ends_with(name, '.dump')].name)" --raw-output)"
   [ -n "$ultimo" ] || { echo "nenhum backup no bucket" >&2; exit 1; }
   arq="$dir/ultimo.dump"
   /opt/oci/bin/oci os object get --auth instance_principal --namespace-name "$ns" --bucket-name "$BACKUP_BUCKET" \
