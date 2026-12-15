@@ -29,3 +29,14 @@ ns="$(/opt/oci/bin/oci os ns get --auth instance_principal --query data --raw-ou
 /opt/oci/bin/oci os object put --auth instance_principal --namespace-name "$ns" --bucket-name "$BACKUP_BUCKET" \
   --name "mecanify/mecanify-$dia.dump" --file "$arq" --force >/dev/null
 echo "backup ok: mecanify/mecanify-$dia.dump ($(stat -c %s "$arq") bytes)"
+
+# O remote deve ser do tipo crypt, com o Google Drive como armazenamento subjacente.
+# O arquivo de configuracao pertence ao root e fica fora do repositorio.
+if [ -n "${BACKUP_DRIVE_REMOTE:-}" ]; then
+  : "${RCLONE_CONFIG:?falta RCLONE_CONFIG para o backup no Google Drive}"
+  command -v rclone >/dev/null || { echo "rclone nao instalado" >&2; exit 1; }
+  tipo="$(rclone config show "${BACKUP_DRIVE_REMOTE%%:*}" | sed -n 's/^type = //p')"
+  [ "$tipo" = "crypt" ] || { echo "O destino do Google Drive precisa ser um remote rclone crypt" >&2; exit 1; }
+  rclone copyto "$arq" "${BACKUP_DRIVE_REMOTE%/}/mecanify-$dia.dump"
+  echo "backup criptografado enviado ao Google Drive"
+fi

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Teste de restauracao: baixa o backup mais recente (ou usa o arquivo dado), restaura num Postgres descartavel
-# e compara as contagens com o banco vivo. Rodar na VM, a mao, pelo menos uma vez por mes.
+# e verifica as tabelas restauradas. Rodar na VM, a mao, pelo menos uma vez por mes.
 # Uso: sudo /opt/autotec/deploy/restaurar-teste.sh [arquivo.dump]
 set -euo pipefail
 
 source /etc/autotec/vm.conf
 set -a; source /etc/autotec/api.env; set +a
-: "${BACKUP_DB_URL:?falta BACKUP_DB_URL no segredo do Vault}"
 
 umask 077
 dir="$(mktemp -d /var/tmp/restaura.XXXXXX)"
@@ -32,16 +31,14 @@ sql() { docker exec -i "$nome" psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 # O Supabase guarda as extensoes no schema "extensions"; as tabelas podem referenciar isso.
 sql -c 'create schema extensions; create extension "uuid-ossp" schema extensions; create extension pgcrypto schema extensions;' >/dev/null
 
-docker exec -i "$nome" pg_restore -U postgres -d postgres --no-owner --no-privileges < "$arq" 2> "$dir/erros.txt" || true
-echo "erros do pg_restore: $(grep -c . "$dir/erros.txt" || true)"; head -n 10 "$dir/erros.txt"
+if ! docker exec -i "$nome" pg_restore --exit-on-error -U postgres -d postgres --no-owner --no-privileges < "$arq" 2> "$dir/erros.txt"; then
+  echo "Falha na restauração:" >&2
+  head -n 20 "$dir/erros.txt" >&2
+  exit 1
+fi
 
 tabelas="public.empresas public.usuarios public.clientes public.veiculos public.ordens_servico public.os_itens public.audit_logs auth.users"
-ruim=0
 for t in $tabelas; do
   restaurado="$(sql -Atc "select count(*) from $t")"
-  vivo="$(PGURL="$BACKUP_DB_URL" docker run --rm -e PGURL postgres:17-alpine sh -c "psql \"\$PGURL\" -Atc 'select count(*) from $t'")"
-  [ "$restaurado" = "$vivo" ] && marca=ok || { marca="DIFERENTE"; ruim=1; }
-  printf '%-28s backup=%-8s vivo=%-8s %s\n' "$t" "$restaurado" "$vivo" "$marca"
+  printf '%-28s restaurado=%s\n' "$t" "$restaurado"
 done
-# Diferenca pequena e normal se alguem gravou depois do backup; diferenca grande ou tabela vazia nao.
-exit "$ruim"

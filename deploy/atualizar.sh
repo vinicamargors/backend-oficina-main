@@ -14,7 +14,7 @@ mv "$tmp" /etc/autotec/api.env
 
 # 1b) Separa segredos por container (menor privilegio)
 grep -E '^(TUNNEL_TOKEN)=' /etc/autotec/api.env > /etc/autotec/cloudflared.env || true
-grep -Ev '^(TUNNEL_TOKEN|BACKUP_DB_URL|BACKUP_BUCKET|GIT_READ_TOKEN|GHCR_READ_TOKEN)=' /etc/autotec/api.env > /etc/autotec/api-runtime.env || true
+grep -Ev '^(TUNNEL_TOKEN|BACKUP_DB_URL|BACKUP_BUCKET|BACKUP_DRIVE_REMOTE|RCLONE_CONFIG|GIT_READ_TOKEN|GHCR_READ_TOKEN)=' /etc/autotec/api.env > /etc/autotec/api-runtime.env || true
 
 # shellcheck disable=SC1091
 set -a; source /etc/autotec/api.env; set +a
