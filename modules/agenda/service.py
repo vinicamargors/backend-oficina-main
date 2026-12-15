@@ -270,6 +270,8 @@ def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> di
 # CHEGOU -> ABRIR OS
 # ==========================================
 _CHEGOU_SEM_OS = "O agendamento ficou como 'chegou' sem OS vinculada; reabra-o (status Confirmado) e tente de novo."
+_CHEGOU_EM_ANDAMENTO = ("Este agendamento está sendo processado ou ficou como 'chegou' sem OS vinculada. Aguarde alguns segundos e atualize; "
+                        "se continuar assim, reabra-o (status Confirmado) e tente de novo.")
 _JA_ENCERRADO = {"CANCELADO": "foi cancelado", "REVOGADO": "foi revogado", "NAO_COMPARECEU": "foi marcado como não compareceu"}
 
 
@@ -315,7 +317,7 @@ def chegou(empresa_id: str, evento_id: str, usuario: dict, dados: ChegouRequest)
     if ev["status"] == "CHEGOU" or ev.get("os_id"):
         os_ = ev.get("os_id") and _id_unico("ordens_servico", "numero", id=ev["os_id"], empresa_id=empresa_id)
         detalhe = (f"Este cliente já chegou (OS #{os_['numero']})." if os_
-                   else _CHEGOU_SEM_OS if ev["status"] == "CHEGOU" else "Este cliente já chegou.")
+                   else _CHEGOU_EM_ANDAMENTO if ev["status"] == "CHEGOU" else "Este cliente já chegou.")
         raise HTTPException(status_code=409, detail=detalhe)
     if ev["status"] != "CONFIRMADO":
         raise HTTPException(status_code=409, detail=f"Este agendamento {_JA_ENCERRADO.get(ev['status'], 'não está mais confirmado')}.")

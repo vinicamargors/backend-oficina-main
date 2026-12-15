@@ -350,7 +350,7 @@ def test_chegou_se_o_revert_falha_orienta_reabrir_e_o_retry_recebe_a_mesma_orien
     assert r.json()["detail"] == f"{service._CHEGOU_SEM_OS} A OS #{t['ordens_servico'][0]['numero']} já foi aberta."
     assert t["agenda_eventos"][0]["status"] == "CHEGOU" and not t["agenda_eventos"][0].get("os_id")
     r2 = _chegou(api, ev)
-    assert r2.status_code == 409 and r2.json()["detail"] == service._CHEGOU_SEM_OS
+    assert r2.status_code == 409 and r2.json()["detail"] == service._CHEGOU_EM_ANDAMENTO
     assert len(t["ordens_servico"]) == 1
 
 
