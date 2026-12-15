@@ -78,7 +78,12 @@ Postgres descartável e mostra as contagens das tabelas principais. Uma falha do
 As contagens refletem o momento do backup e devem ser revisadas junto com os vínculos entre oficina, usuários, OS e itens.
 Registre a data, o arquivo restaurado, a duração e o resultado do ensaio.
 
-Backup falhou: `journalctl -u autotec-backup -n 50`. Sem alarme ainda (item da 4.1: alarme por e-mail quando o arquivo do dia não existir).
+Backup falhou: `journalctl -u autotec-backup -n 50`. Alarme: quando o serviço falha, o systemd roda `autotec-backup-falhou.service`
+(`deploy/alerta-backup.sh`), que publica no tópico `mecanify-alertas` do OCI Notifications; quem estiver inscrito recebe e-mail.
+Política: `Allow dynamic-group mecanify-vms to use ons-topics in compartment mecanify`. Limite: se a VM estiver parada, não há falha e não há alerta.
+
+O backup também leva os arquivos do Supabase Storage: `mecanify-storage-AAAA-MM-DD.tar.gz` (lista tirada de `storage.objects`,
+download com a service key; se faltar algum arquivo o backup falha). No Drive, arquivos com mais de 30 dias são apagados pelo próprio `backup.sh`.
 
 ### Cópia criptografada no Google Drive
 
@@ -88,7 +93,7 @@ No Vault, configure `RCLONE_CONFIG` com o caminho absoluto do arquivo de configu
 
 Para ensaiar a recuperação em outra máquina, instale o rclone, configure o mesmo Drive e crypt usando as credenciais guardadas e baixe um arquivo pelo remote crypt. Entregue o dump resultante ao script `restaurar-teste.sh` em um ambiente adequado. Verifique os dados restaurados antes de depender da cópia.
 
-O dump contém os schemas do banco. Os objetos do Supabase Storage exigem uma rotina de backup e recuperação própria, ainda pendente. O envio ao Drive também não configura um alerta automático de falha.
+Para restaurar o Storage: extraia o `.tar.gz` (uma pasta por bucket) e suba os arquivos de volta com o mesmo caminho.
 
 ## 5. Verificação rápida
 

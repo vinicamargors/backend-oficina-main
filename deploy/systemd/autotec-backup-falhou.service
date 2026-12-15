@@ -1,0 +1,6 @@
+[Unit]
+Description=AutoTec: avisa por e-mail que o backup falhou
+
+[Service]
+Type=oneshot
+ExecStart=/opt/autotec/deploy/alerta-backup.sh
