@@ -141,6 +141,14 @@ def calendario(empresa_id: str, inicio: date, fim: date) -> dict:
     ini_dt = datetime.combine(inicio, datetime.min.time(), tzinfo=FUSO_BR)
     fim_dt = datetime.combine(fim + timedelta(days=1), datetime.min.time(), tzinfo=FUSO_BR)
     eventos = _eventos_no_periodo(empresa_id, ini_dt, fim_dt)
+    # só `numero` da OS; os_id de outra empresa não casa no filtro e fica null
+    os_ids = sorted({str(e["os_id"]) for e in eventos if e.get("os_id")})
+    numeros: dict[str, int] = {}
+    for i in range(0, len(os_ids), 100):
+        achadas = (supabase.table("ordens_servico").select("id, numero").eq("empresa_id", empresa_id)
+                   .in_("id", os_ids[i:i + 100]).execute().data or [])
+        numeros |= {str(o["id"]): o["numero"] for o in achadas}
+    eventos = [{**e, "os_numero": numeros.get(str(e["os_id"])) if e.get("os_id") else None} for e in eventos]
 
     folgas = (supabase.table("escalas_folgas").select("id, usuario_id, tipo, data_inicio, data_fim, usuarios(nome)")
               .eq("empresa_id", empresa_id).lte("data_inicio", fim.isoformat()).gte("data_fim", inicio.isoformat())

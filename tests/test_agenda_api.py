@@ -442,3 +442,19 @@ def test_passaporte_real_bloqueia_calendario_de_outra_empresa(api):
     url = "/api/v1/agenda/{}/calendario?inicio=2026-12-21&fim=2026-12-27"
     assert c.get(url.format(B)).status_code == 403
     assert c.get(url.format(A)).status_code == 200
+
+
+def test_calendario_devolve_numero_da_os_so_da_propria_empresa(api):
+    os_a, os_b = str(uuid.uuid4()), str(uuid.uuid4())
+    api.db.tabelas["ordens_servico"] = [
+        {"id": os_a, "empresa_id": A, "numero": 42, "total_geral": 500, "status": "EXECUCAO", "data_abertura": brt(1, "08:00")},
+        {"id": os_b, "empresa_id": B, "numero": 77, "status": "EXECUCAO", "data_abertura": brt(1, "08:00")},
+    ]
+    api.db.tabelas["agenda_eventos"] = [
+        evento(tipo="RESERVA", os_id=os_a, inicio=brt(21, "08:00"), fim=brt(21, "09:00")),
+        evento(inicio=brt(21, "10:00"), fim=brt(21, "11:00")),
+        evento(os_id=os_b, inicio=brt(21, "14:00"), fim=brt(21, "15:00")),  # os_id de outra empresa (dado corrompido)
+    ]
+    j = api().get(f"/api/v1/agenda/{A}/calendario?inicio=2026-12-21&fim=2026-12-21").json()
+    assert [e["os_numero"] for e in j["eventos"]] == [42, None, None]
+    assert all("total_geral" not in e for e in j["eventos"])
