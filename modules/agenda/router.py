@@ -4,9 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 
 from core.security import exigir_cargos, validar_passaporte
-from . import schemas, service
+from . import schemas, service, tv
 
 router = APIRouter()
+tv_publico_router = APIRouter()
 _so_dono = Depends(exigir_cargos("DONO", "master"))
 _MAX_DIAS = 62
 
@@ -56,3 +57,15 @@ def put_evento(empresa_id: UUID, evento_id: UUID, dados: schemas.EventoUpdate):
 @router.post("/{empresa_id}/eventos/{evento_id}/chegou")
 def post_chegou(empresa_id: UUID, evento_id: UUID, dados: schemas.ChegouRequest, usuario: dict = Depends(validar_passaporte)):
     return service.chegou(str(empresa_id), str(evento_id), usuario, dados)
+
+
+@router.post("/{empresa_id}/tv-token", dependencies=[Depends(exigir_cargos("DONO", "master", "MECANICO"))])
+def post_tv_token(empresa_id: UUID, dados: schemas.TvTokenRequest):
+    return tv.gerar_token(str(empresa_id)) if dados.acao == "gerar" else tv.revogar_token(str(empresa_id))
+
+
+@tv_publico_router.get("/{token}")
+def get_tv(token: str):
+    if len(token) > 100:
+        raise HTTPException(status_code=404, detail="Link da TV expirado. Gere um novo na Agenda.")
+    return tv.payload(token)
