@@ -117,7 +117,7 @@ def payload(empresa_id: str) -> dict:
     ini = datetime.combine(hoje, datetime.min.time(), FUSO_BR)
     fim = ini + timedelta(days=7)
 
-    oss = (supabase.table("ordens_servico").select("id, numero, status, cliente_id, veiculo_id, mecanico_responsavel_id, data_abertura")
+    oss = (supabase.table("ordens_servico").select("id, numero, status, cliente_id, veiculo_id, mecanico_responsavel_id, data_abertura, etapa_alterada_em")
            .eq("empresa_id", empresa_id).in_("status", ETAPAS)
            # mesma regra do Radar no padrão: OS abertas nos últimos 7 dias (hoje e os 6 anteriores)
            .gte("data_abertura", (ini - timedelta(days=PERIODO_DIAS - 1)).isoformat())
@@ -132,7 +132,7 @@ def payload(empresa_id: str) -> dict:
             "numero": o.get("numero"), "placa": v.get("placa"), "modelo": v.get("modelo"),
             "cliente_primeiro_nome": primeiro_nome(clientes.get(str(o.get("cliente_id")), {}).get("nome")),
             "mecanico_nome": primeiro_nome(mecs.get(str(o.get("mecanico_responsavel_id")), {}).get("nome")),
-            "desde": o.get("data_abertura"),
+            "desde": o.get("etapa_alterada_em") or o.get("data_abertura"),  # parada há X na etapa atual
         })
 
     eventos = (supabase.table("agenda_eventos").select("tipo, inicio, fim, status, origem, cliente_nome, carro, problema, placa, created_at")

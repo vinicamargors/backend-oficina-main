@@ -63,6 +63,7 @@ class Query:
     def in_(self, c, v):
         self.db.max_in = max(self.db.max_in, len(v))
         return self._add("in", c, v)
+    def neq(self, c, v): return self._add("neq", c, v)
     def gte(self, c, v): return self._add("gte", c, v)
     def lte(self, c, v): return self._add("lte", c, v)
     def gt(self, c, v): return self._add("gt", c, v)
@@ -74,7 +75,7 @@ class Query:
     def _casa(self, row):
         for op, c, v in self.filtros:
             x = row.get(c)
-            ok = {"eq": lambda: str(x) == str(v), "in": lambda: str(x) in [str(i) for i in v],
+            ok = {"eq": lambda: str(x) == str(v), "neq": lambda: str(x) != str(v), "in": lambda: str(x) in [str(i) for i in v],
                   "gte": lambda: _dt(x) >= _dt(v), "lte": lambda: _dt(x) <= _dt(v),
                   "gt": lambda: _dt(x) > _dt(v), "lt": lambda: _dt(x) < _dt(v)}[op]()
             if not ok:
