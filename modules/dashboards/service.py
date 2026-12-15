@@ -4,6 +4,12 @@ from core.database import supabase
 
 STATUS_VALIDOS = ('ORCAMENTO', 'AGUARDANDO_PECA', 'EXECUCAO', 'FINALIZADO', 'PAGO')
 
+def _critico(item: dict) -> bool:
+    """Mesma regra da tela de Estoque: mínimo 0 = item de catálogo, nunca crítico."""
+    minimo = 5 if item.get("minimo_alerta") is None else int(item["minimo_alerta"])
+    return minimo > 0 and item["quantidade"] <= minimo
+
+
 def obter_dashboard_operacional(empresa_id: str):
     limite_30_dias = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
 
@@ -33,7 +39,7 @@ def obter_dashboard_operacional(empresa_id: str):
         .execute()
         .data
     )
-    itens_criticos = [i for i in estoque_data if i["quantidade"] <= (i.get("minimo_alerta") if i.get("minimo_alerta") is not None else 5)]
+    itens_criticos = [i for i in estoque_data if _critico(i)]
 
     ultimas_os = (
         supabase.table("ordens_servico")
