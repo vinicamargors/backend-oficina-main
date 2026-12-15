@@ -41,7 +41,7 @@ Copie o OCID do segredo para `SECRET_OCID` em `deploy/cloud-init.yaml`.
 - Compartment `autotec`; Budget de US$ 1 com alerta; quotas (só `VM.Standard.A1.Flex` ≤ 2 OCPU / 12 GB, 0 LB).
 - VCN com subnet pública e security list **sem ingress** da internet; Bastion para acesso.
 - Dynamic group das VMs (`instance.compartment.id = '<ocid>'`) + política:
-  `Allow dynamic-group autotec-vms to read secret-bundles in compartment autotec where target.secret.id = '<ocid do segredo>'`
+  `Allow dynamic-group mecanify-vms to read secret-bundles in compartment mecanify where target.secret.id = '<ocid do segredo>'`
 - 2 VMs `VM.Standard.A1.Flex`, 1 OCPU / 6 GB, Ubuntu 24.04 aarch64, boot 50 GB, user-data = `deploy/cloud-init.yaml`,
   em fault domains diferentes. *Out of host capacity*: esperar e tentar de novo (São Paulo tem 1 AD só).
 
@@ -61,23 +61,34 @@ segunda só sobrescreve a primeira.
 
 Configuração (uma vez, antes do corte):
 
-1. Bucket privado `autotec-backups` no compartment `autotec` (Standard, sem acesso público).
+1. Bucket privado `mecanify-backups` no compartment `mecanify` (Standard, sem acesso público).
 2. Regra de ciclo de vida do bucket: apagar objetos com prefixo `mecanify/` após **30 dias**.
-3. Política: `Allow dynamic-group autotec-vms to manage objects in compartment autotec where target.bucket.name = 'autotec-backups'`
+3. Política: `Allow dynamic-group mecanify-vms to manage objects in compartment mecanify where target.bucket.name = 'mecanify-backups'`
    (e `read buckets` para o `os ns get`/listagem).
 4. No segredo do Vault, duas linhas novas (o valor da primeira é a conexão **Session pooler** do projeto, com a senha do banco; fica só no Vault):
    ```
    BACKUP_DB_URL=postgresql://postgres.<ref>:<senha>@aws-1-sa-east-1.pooler.supabase.com:5432/postgres
-   BACKUP_BUCKET=autotec-backups
+   BACKUP_BUCKET=mecanify-backups
    ```
    Atenção: o `api.env` inteiro vai para o container da API; ele passa a enxergar `BACKUP_DB_URL`. Trocar a senha do banco = editar o Vault.
 5. Conferir: `sudo systemctl start autotec-backup.service && journalctl -u autotec-backup -n 20` deve terminar com `backup ok: ...`.
 
 **Teste de restauração** (uma vez antes do corte e uma vez por mês): `sudo /opt/autotec/deploy/restaurar-teste.sh`. Restaura o último backup num
-Postgres descartável e compara as contagens com o banco vivo. Termina com código 0 só se todas baterem; diferença pequena logo depois de alguém
-gravar é normal, tabela vazia ou muito menor não é.
+Postgres descartável e mostra as contagens das tabelas principais. Uma falha do pg_restore ou uma tabela ausente retorna erro.
+As contagens refletem o momento do backup e devem ser revisadas junto com os vínculos entre oficina, usuários, OS e itens.
+Registre a data, o arquivo restaurado, a duração e o resultado do ensaio.
 
 Backup falhou: `journalctl -u autotec-backup -n 50`. Sem alarme ainda (item da 4.1: alarme por e-mail quando o arquivo do dia não existir).
+
+### Cópia criptografada no Google Drive
+
+Instale o rclone na VM e configure, para o usuário root, um remote Google Drive e um remote do tipo `crypt` apontando para uma pasta privada desse Drive. Guarde as senhas do crypt em um gerenciador de senhas separado do Drive. Proteja o arquivo de configuração do rclone com acesso exclusivo ao root e mantenha uma cópia segura fora da VM.
+
+No Vault, configure `RCLONE_CONFIG` com o caminho absoluto do arquivo de configuração do rclone e `BACKUP_DRIVE_REMOTE` com o destino do crypt, por exemplo `backup-crypt:mecanify`. Após configurar, execute o serviço de backup e confira o resultado no journal. O envio ao Drive é adicional ao Object Storage e uma falha no envio retorna erro.
+
+Para ensaiar a recuperação em outra máquina, instale o rclone, configure o mesmo Drive e crypt usando as credenciais guardadas e baixe um arquivo pelo remote crypt. Entregue o dump resultante ao script `restaurar-teste.sh` em um ambiente adequado. Verifique os dados restaurados antes de depender da cópia.
+
+O dump contém os schemas do banco. Os objetos do Supabase Storage exigem uma rotina de backup e recuperação própria, ainda pendente. O envio ao Drive também não configura um alerta automático de falha.
 
 ## 5. Verificação rápida
 
