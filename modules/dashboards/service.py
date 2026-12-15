@@ -13,7 +13,6 @@ def _critico(item: dict) -> bool:
 
 
 ETAPAS_CARGA = ("ORCAMENTO", "AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO")
-NO_PATIO = ("AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO")
 AUSENCIAS = ("FERIAS", "FOLGA", "ATESTADO")  # PLANTAO é trabalho, não folga
 
 
@@ -55,7 +54,7 @@ def _carga_por_mecanico(empresa_id: str, abertas: list[dict], hoje: str) -> list
     return saida
 
 
-def _lotacao(empresa_id: str, abertas: list[dict]) -> dict:
+def _lotacao(empresa_id: str, no_patio: int) -> dict:
     agora = agora_br()
     ini = datetime.combine(agora.astimezone(FUSO_BR).date(), datetime.min.time(), FUSO_BR)
     fim = ini + timedelta(days=1)
@@ -66,7 +65,7 @@ def _lotacao(empresa_id: str, abertas: list[dict]) -> dict:
     chegadas = [e for e in ativos if e["tipo"] == "CHEGADA" and ini <= _dt(e["inicio"]) < fim]
     ocupadas = [e for e in ativos if e["tipo"] in ("CHEGADA", "RESERVA") and _dt(e["inicio"]) <= agora < _dt(e["fim"])]
     return {
-        "no_patio": sum(1 for o in abertas if o["status"] in NO_PATIO),
+        "no_patio": no_patio,
         "agendados_hoje": len(chegadas),
         "chegaram_hoje": sum(1 for e in chegadas if e["status"] == "CHEGOU"),
         "vagas_ocupadas_agora": len(ocupadas),
@@ -121,7 +120,7 @@ def obter_dashboard_operacional(empresa_id: str):
 
     return {
         "carga_por_mecanico": _carga_por_mecanico(empresa_id, abertas, hoje),
-        "lotacao": _lotacao(empresa_id, abertas),
+        "lotacao": _lotacao(empresa_id, total_abertas),  # o mesmo número do cartão "Veículos no pátio"
         "total_abertas": total_abertas,
         "estoque_critico_count": len(itens_criticos),
         "status_counts": status_counts,
