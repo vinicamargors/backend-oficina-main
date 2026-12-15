@@ -2,6 +2,7 @@
 Description=AutoTec: backup diario do banco para o Object Storage
 After=network-online.target docker.service
 Wants=network-online.target
+OnFailure=autotec-backup-falhou.service
 
 [Service]
 Type=oneshot
