@@ -9,7 +9,13 @@ from core.database import supabase
 from core.security import garantir_da_empresa
 from core.tempo import FUSO_BR, agora_br
 from . import disponibilidade as disp
-from .schemas import ConfigUpdate, EventoCreate, EventoUpdate, TipoCreate, TipoUpdate
+from modules.clientes.schemas import ClienteCreate
+from modules.clientes.service import criar_novo_cliente
+from modules.os.schemas import OSCreate
+from modules.os.service import criar_os
+from modules.veiculos.schemas import VeiculoCreate
+from modules.veiculos.service import criar_veiculo, normalizar_placa
+from .schemas import ChegouRequest, ConfigUpdate, EventoCreate, EventoUpdate, TipoCreate, TipoUpdate
 
 _log = logging.getLogger("mecanify.agenda")
 
@@ -257,3 +263,77 @@ def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> di
         campos["updated_at"] = agora_br().isoformat()
         supabase.table("agenda_eventos").update(campos).eq("id", evento_id).eq("empresa_id", empresa_id).execute()
     return _unico("agenda_eventos", empresa_id, evento_id, "Evento")
+
+
+# ==========================================
+# CHEGOU -> ABRIR OS
+# ==========================================
+_JA_ENCERRADO = {"CANCELADO": "foi cancelado", "REVOGADO": "foi revogado", "NAO_COMPARECEU": "foi marcado como não compareceu"}
+
+
+def _fim_da_reserva(cfg: dict, agora: datetime, ocupar_vaga: str) -> datetime:
+    """Até o fechamento da grade de hoje (se já fechou ou é dia fechado, agora + 1h); MAIS_1_DIA soma 24h."""
+    dia = cfg["grade_semanal"].get(str(disp.dia_semana(agora.date())), {})
+    fim = disp._em(agora.date(), dia["fim"]) if dia.get("ativo") and dia.get("fim") else None
+    if not fim or fim <= agora:
+        fim = agora + timedelta(hours=1)
+    return fim + timedelta(days=1) if ocupar_vaga == "MAIS_1_DIA" else fim
+
+
+def _id_unico(tabela: str, colunas: str, **filtros) -> Optional[dict]:
+    q = supabase.table(tabela).select(colunas)
+    for coluna, valor in filtros.items():
+        q = q.eq(coluna, valor)
+    achou = q.execute().data
+    return achou[0] if achou else None
+
+
+def chegou(empresa_id: str, evento_id: str, usuario: dict, dados: ChegouRequest) -> dict:
+    ev = _unico("agenda_eventos", empresa_id, evento_id, "Evento")
+    if ev["tipo"] != "CHEGADA":
+        raise HTTPException(status_code=422, detail="Só uma chegada agendada pode virar OS.")
+    if ev["status"] == "CHEGOU" or ev.get("os_id"):
+        os_ = ev.get("os_id") and _id_unico("ordens_servico", "numero", id=ev["os_id"], empresa_id=empresa_id)
+        raise HTTPException(status_code=409, detail=f"Este cliente já chegou (OS #{os_['numero']})." if os_ else "Este cliente já chegou.")
+    if ev["status"] != "CONFIRMADO":
+        raise HTTPException(status_code=409, detail=f"Este agendamento {_JA_ENCERRADO.get(ev['status'], 'não está mais confirmado')}.")
+    placa = normalizar_placa(dados.placa)
+
+    # Placa já cadastrada manda: o carro e o dono ficam como estão (nada de mover o veículo para outro cliente).
+    veiculo = _id_unico("veiculos", "id, cliente_id", placa=placa, empresa_id=empresa_id)
+    if veiculo:
+        cliente_id, veiculo_id = veiculo["cliente_id"], veiculo["id"]
+    else:
+        cliente = _id_unico("clientes", "id", telefone=dados.telefone, empresa_id=empresa_id) or criar_novo_cliente(
+            ClienteCreate(nome=ev["cliente_nome"], telefone=dados.telefone, empresa_id=empresa_id))
+        cliente_id = cliente["id"]
+        veiculo_id = criar_veiculo(VeiculoCreate(placa=placa, modelo=ev["carro"], cliente_id=cliente_id, empresa_id=empresa_id))["id"]
+
+    # criar_os reaproveita o orçamento aberto do mesmo veículo: repetir após uma falha abaixo não duplica a OS.
+    os_ = criar_os(OSCreate(cliente_id=cliente_id, veiculo_id=veiculo_id, mecanico_responsavel_id=ev.get("mecanico_id"),
+                            descricao_problema=ev.get("problema") or "", empresa_id=empresa_id), usuario)
+
+    def _falhou(o_que: str):
+        return HTTPException(status_code=500, detail=f"A OS #{os_['numero']} foi aberta, mas {o_que}. Avise a equipe para vincular manualmente.")
+
+    try:
+        marcado = (supabase.table("agenda_eventos")
+                   .update({"status": "CHEGOU", "os_id": os_["id"], "cliente_id": cliente_id, "veiculo_id": veiculo_id,
+                            "updated_at": agora_br().isoformat()})
+                   .eq("id", evento_id).eq("empresa_id", empresa_id).eq("status", "CONFIRMADO").execute().data)
+    except Exception:
+        _log.exception("Chegou: OS %s aberta, evento %s não atualizado", os_["id"], evento_id)
+        raise _falhou("o agendamento não foi atualizado")
+    if not marcado:  # outro clique chegou antes
+        raise HTTPException(status_code=409, detail=f"Este cliente já chegou (OS #{os_['numero']}).")
+
+    if dados.ocupar_vaga != "NAO":
+        agora = agora_br()
+        try:
+            criar_evento(empresa_id, usuario, EventoCreate(
+                tipo="RESERVA", inicio=agora, fim=_fim_da_reserva(obter_config(empresa_id), agora, dados.ocupar_vaga),
+                os_id=os_["id"], cliente_nome=ev["cliente_nome"], carro=ev["carro"], placa=placa, forcar=True))
+        except Exception:
+            _log.exception("Chegou: OS %s aberta, reserva não gravada", os_["id"])
+            raise _falhou("a reserva da vaga não foi gravada")
+    return {"os_id": os_["id"], "numero": os_["numero"]}

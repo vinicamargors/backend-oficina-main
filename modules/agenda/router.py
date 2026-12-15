@@ -51,3 +51,8 @@ def post_evento(empresa_id: UUID, dados: schemas.EventoCreate, usuario: dict = D
 @router.put("/{empresa_id}/eventos/{evento_id}", dependencies=[Depends(validar_passaporte)])
 def put_evento(empresa_id: UUID, evento_id: UUID, dados: schemas.EventoUpdate):
     return service.atualizar_evento(str(empresa_id), str(evento_id), dados)
+
+
+@router.post("/{empresa_id}/eventos/{evento_id}/chegou")
+def post_chegou(empresa_id: UUID, evento_id: UUID, dados: schemas.ChegouRequest, usuario: dict = Depends(validar_passaporte)):
+    return service.chegou(str(empresa_id), str(evento_id), usuario, dados)

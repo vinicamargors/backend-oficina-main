@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
+from core.security import limpar_telefone
 from core.tempo import FUSO_BR
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -140,3 +141,24 @@ class EventoUpdate(BaseModel):
         if self.inicio and self.fim and _aware(self.fim) <= _aware(self.inicio):
             raise ValueError("O fim deve ser depois do início.")
         return self
+
+
+class ChegouRequest(BaseModel):
+    telefone: str
+    placa: str
+    ocupar_vaga: Literal["FIM_DO_DIA", "MAIS_1_DIA", "NAO"] = "NAO"
+
+    @field_validator("telefone")
+    @classmethod
+    def _telefone(cls, v):
+        v = limpar_telefone(v)
+        if not v or len(v) > 20:
+            raise ValueError("Informe o telefone do cliente.")
+        return v
+
+    @field_validator("placa")
+    @classmethod
+    def _placa_obrigatoria(cls, v):  # os 7 caracteres são conferidos em normalizar_placa (veículos)
+        if not v.strip():
+            raise ValueError("Informe a placa do carro.")
+        return v
