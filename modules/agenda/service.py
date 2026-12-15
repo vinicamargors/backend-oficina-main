@@ -269,6 +269,7 @@ def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> di
 # ==========================================
 # CHEGOU -> ABRIR OS
 # ==========================================
+_CHEGOU_SEM_OS = "O agendamento ficou como 'chegou' sem OS vinculada; reabra-o (status Confirmado) e tente de novo."
 _JA_ENCERRADO = {"CANCELADO": "foi cancelado", "REVOGADO": "foi revogado", "NAO_COMPARECEU": "foi marcado como não compareceu"}
 
 
@@ -313,7 +314,9 @@ def chegou(empresa_id: str, evento_id: str, usuario: dict, dados: ChegouRequest)
         raise HTTPException(status_code=422, detail="Só uma chegada agendada pode virar OS.")
     if ev["status"] == "CHEGOU" or ev.get("os_id"):
         os_ = ev.get("os_id") and _id_unico("ordens_servico", "numero", id=ev["os_id"], empresa_id=empresa_id)
-        raise HTTPException(status_code=409, detail=f"Este cliente já chegou (OS #{os_['numero']})." if os_ else "Este cliente já chegou.")
+        detalhe = (f"Este cliente já chegou (OS #{os_['numero']})." if os_
+                   else _CHEGOU_SEM_OS if ev["status"] == "CHEGOU" else "Este cliente já chegou.")
+        raise HTTPException(status_code=409, detail=detalhe)
     if ev["status"] != "CONFIRMADO":
         raise HTTPException(status_code=409, detail=f"Este agendamento {_JA_ENCERRADO.get(ev['status'], 'não está mais confirmado')}.")
     placa = normalizar_placa(dados.placa)
@@ -359,7 +362,8 @@ def chegou(empresa_id: str, evento_id: str, usuario: dict, dados: ChegouRequest)
         if reaproveitada:  # os_historico só aceita tipos fixos (CHECK); OS_ABERTA é o que serve aqui
             registrar_historico(empresa_id=empresa_id, os_id=os_["id"], tipo="OS_ABERTA", usuario=usuario,
                                 descricao=f"Cliente chegou pela agenda. Problema relatado: {ev.get('problema') or '-'}")
-        evento_({"os_id": os_["id"], "cliente_id": cliente_id, "veiculo_id": veiculo_id})
+        if not evento_({"os_id": os_["id"], "cliente_id": cliente_id, "veiculo_id": veiculo_id}, ("status", "CHEGOU")):
+            raise HTTPException(status_code=409, detail=f"O agendamento foi alterado enquanto a OS #{os_['numero']} era aberta.")
 
         if dados.ocupar_vaga != "NAO":
             agora = agora_br()
@@ -370,12 +374,17 @@ def chegou(empresa_id: str, evento_id: str, usuario: dict, dados: ChegouRequest)
                     os_id=os_["id"], cliente_nome=ev["cliente_nome"], carro=ev["carro"], placa=placa, forcar=True))
             # a RESERVA passa a segurar a vaga: a chegada encerra agora, senão o mesmo carro contaria duas vezes
             fim = min(_dt(ev["fim"]), agora)
-            evento_({"fim": fim.isoformat(), "inicio": min(_dt(ev["inicio"]), fim - timedelta(minutes=1)).isoformat()})
+            inicio = min(_dt(ev["inicio"]), fim - timedelta(minutes=1))
+            campos = {"fim": fim.isoformat(), "inicio": inicio.isoformat()}
+            if inicio != _dt(ev["inicio"]) and not ev.get("motivo"):  # chegou antes: guarda o horário marcado
+                campos["motivo"] = f"Agendado para {_dt(ev['inicio']):%H:%M}"
+            evento_(campos, ("status", "CHEGOU"))
     except Exception as e:
         try:  # volta para CONFIRMADO para a recepção tentar de novo (a OS já criada é reaproveitada)
-            evento_({"status": "CONFIRMADO", "os_id": None, "cliente_id": None, "veiculo_id": None})
+            evento_({"status": "CONFIRMADO", "os_id": None, "cliente_id": None, "veiculo_id": None}, ("status", "CHEGOU"))
         except Exception:
             _log.exception("Chegou: evento %s ficou como CHEGOU sem vínculo", evento_id)
+            raise HTTPException(status_code=500, detail=_CHEGOU_SEM_OS + (f" A OS #{os_['numero']} já foi aberta." if os_ else ""))
         if os_ and not isinstance(e, HTTPException):
             _log.exception("Chegou: OS %s aberta, mas o fluxo falhou", os_["id"])
             raise HTTPException(status_code=500, detail=f"A OS #{os_['numero']} foi aberta, mas o agendamento não foi concluído. Tente novamente: a OS será reaproveitada.")

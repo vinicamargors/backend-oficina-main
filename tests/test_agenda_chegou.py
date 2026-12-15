@@ -332,3 +332,68 @@ def test_chegou_sem_reserva_a_chegada_mantem_a_vaga(api):
     ev = _evento(api, inicio=brt(21, "14:00"), fim=brt(21, "15:00"))
     assert _chegou(api, ev, ocupar_vaga="NAO").status_code == 200
     assert _dt(api.db.tabelas["agenda_eventos"][0]["fim"]) == datetime(2026, 12, 21, 15, 0, tzinfo=FUSO_BR)
+
+
+def test_chegou_se_o_revert_falha_orienta_reabrir_e_o_retry_recebe_a_mesma_orientacao(api, monkeypatch):
+    ev = _evento(api)
+    original = Query.update
+
+    def falha(self, p):  # cai o vínculo (os_id) e também o revert (volta para CONFIRMADO)
+        if self.nome == "agenda_eventos" and (p.get("os_id") or p.get("status") == "CONFIRMADO"):
+            raise RuntimeError("banco caiu")
+        return original(self, p)
+
+    monkeypatch.setattr(Query, "update", falha)
+    r = _chegou(api, ev)
+    t = api.db.tabelas
+    assert r.status_code == 500
+    assert r.json()["detail"] == f"{service._CHEGOU_SEM_OS} A OS #{t['ordens_servico'][0]['numero']} já foi aberta."
+    assert t["agenda_eventos"][0]["status"] == "CHEGOU" and not t["agenda_eventos"][0].get("os_id")
+    r2 = _chegou(api, ev)
+    assert r2.status_code == 409 and r2.json()["detail"] == service._CHEGOU_SEM_OS
+    assert len(t["ordens_servico"]) == 1
+
+
+def test_chegou_revert_nao_ressuscita_evento_cancelado_em_paralelo(api, monkeypatch):
+    ev = _evento(api)
+    original = Query.update
+
+    def falha(self, p):
+        if self.nome == "agenda_eventos" and p.get("os_id"):
+            api.db.tabelas["agenda_eventos"][0]["status"] = "CANCELADO"  # alguém cancelou no meio
+            raise RuntimeError("banco caiu")
+        return original(self, p)
+
+    monkeypatch.setattr(Query, "update", falha)
+    assert _chegou(api, ev).status_code == 500
+    assert api.db.tabelas["agenda_eventos"][0]["status"] == "CANCELADO"
+
+
+def test_chegou_vinculo_nao_sobrescreve_evento_cancelado_em_paralelo(api, monkeypatch):
+    ev = _evento(api)
+    original = Query.update
+
+    def cancela_antes(self, p):
+        if self.nome == "agenda_eventos" and p.get("os_id"):
+            api.db.tabelas["agenda_eventos"][0]["status"] = "CANCELADO"
+        return original(self, p)
+
+    monkeypatch.setattr(Query, "update", cancela_antes)
+    r = _chegou(api, ev)
+    e = api.db.tabelas["agenda_eventos"][0]
+    assert r.status_code == 409 and e["status"] == "CANCELADO" and not e.get("os_id")
+
+
+def test_chegou_cedo_com_reserva_guarda_o_horario_marcado_no_motivo(api):
+    ev = _evento(api, inicio=brt(21, "16:00"), fim=brt(21, "17:00"))
+    assert _chegou(api, ev, ocupar_vaga="FIM_DO_DIA").status_code == 200
+    assert api.db.tabelas["agenda_eventos"][0]["motivo"] == "Agendado para 16:00"
+
+
+def test_chegou_cedo_nao_sobrescreve_motivo_existente_nem_mexe_sem_reserva(api):
+    ev = _evento(api, inicio=brt(21, "16:00"), fim=brt(21, "17:00"), motivo="Cliente avisou")
+    assert _chegou(api, ev, ocupar_vaga="FIM_DO_DIA").status_code == 200
+    assert api.db.tabelas["agenda_eventos"][0]["motivo"] == "Cliente avisou"
+    ev2 = _evento(api, inicio=brt(21, "16:00"), fim=brt(21, "17:00"))
+    assert _chegou(api, ev2, placa="XYZ9K88", telefone="11977776666", ocupar_vaga="NAO").status_code == 200
+    assert not ev2.get("motivo") and _dt(ev2["inicio"]) == datetime(2026, 12, 21, 16, 0, tzinfo=FUSO_BR)  # NAO: nada muda
