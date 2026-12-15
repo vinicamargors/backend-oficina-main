@@ -400,3 +400,29 @@ def chegou(empresa_id: str, evento_id: str, usuario: dict, dados: ChegouRequest)
             raise HTTPException(status_code=500, detail=f"A OS #{os_['numero']} foi aberta, mas o agendamento não foi concluído. Tente novamente: a OS será reaproveitada.")
         raise
     return {"os_id": os_["id"], "numero": os_["numero"], "reaproveitada": reaproveitada, "aviso": aviso}
+
+
+# ==========================================
+# NOVOS AGENDAMENTOS DO LINK PÚBLICO
+# ==========================================
+def notificar_novo_agendamento(evento: dict) -> None:
+    """Ponto de extensão: hoje não faz nada; é aqui que entra o e-mail/WhatsApp de aviso à oficina."""
+
+
+def _novos_nao_vistos(empresa_id: str, usuario_id: str) -> list[dict]:
+    achados = (supabase.table("agenda_eventos").select("*").eq("empresa_id", empresa_id).eq("tipo", "CHEGADA")
+               .eq("origem", "LINK_PUBLICO").eq("status", "CONFIRMADO").order("created_at").execute().data or [])
+    return [e for e in achados if str(usuario_id) not in [str(v) for v in (e.get("visto_por") or [])]]
+
+
+def novos(empresa_id: str, usuario: dict) -> dict:
+    eventos = _novos_nao_vistos(empresa_id, usuario["id"])
+    return {"total": len(eventos), "eventos": eventos}
+
+
+def marcar_novos_vistos(empresa_id: str, usuario: dict) -> dict:
+    uid = str(usuario["id"])
+    for e in _novos_nao_vistos(empresa_id, uid):
+        supabase.table("agenda_eventos").update({"visto_por": [*(e.get("visto_por") or []), uid]}) \
+            .eq("id", e["id"]).eq("empresa_id", empresa_id).execute()
+    return {"total": 0, "eventos": []}

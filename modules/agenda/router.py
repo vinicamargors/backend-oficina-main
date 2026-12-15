@@ -1,13 +1,15 @@
 from datetime import date
+from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
 from core.security import exigir_cargos, validar_passaporte
-from . import schemas, service, tv
+from . import publico, schemas, service, tv
 
 router = APIRouter()
 tv_publico_router = APIRouter()
+agenda_publico_router = APIRouter()
 _so_dono = Depends(exigir_cargos("DONO", "master"))
 _MAX_DIAS = 62
 
@@ -85,3 +87,33 @@ def post_tv_pareamento():
 @tv_publico_router.get("/sessao")
 def get_tv_sessao(x_tv_token: str = Header("", max_length=100)):
     return tv.sessao(x_tv_token)
+
+
+@router.get("/{empresa_id}/novos")
+def get_novos(empresa_id: UUID, usuario: dict = Depends(validar_passaporte)):
+    return service.novos(str(empresa_id), usuario)
+
+
+@router.post("/{empresa_id}/novos/visto")
+def post_novos_visto(empresa_id: UUID, usuario: dict = Depends(validar_passaporte)):
+    return service.marcar_novos_vistos(str(empresa_id), usuario)
+
+
+@agenda_publico_router.get("/{slug}")
+def get_publico(slug: str, request: Request):
+    return publico.oficina(slug, request)
+
+
+@agenda_publico_router.get("/{slug}/dias")
+def get_publico_dias(slug: str, request: Request, mes: str, tipo_id: Optional[UUID] = None):
+    return publico.dias(slug, mes, tipo_id, request)
+
+
+@agenda_publico_router.get("/{slug}/horarios")
+def get_publico_horarios(slug: str, request: Request, data: date, tipo_id: Optional[UUID] = None):
+    return publico.horarios(slug, data, tipo_id, request)
+
+
+@agenda_publico_router.post("/{slug}/agendar")
+def post_publico_agendar(slug: str, dados: schemas.AgendarPublicoRequest, request: Request):
+    return publico.agendar(slug, dados, request)
