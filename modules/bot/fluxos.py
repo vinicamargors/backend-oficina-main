@@ -332,7 +332,7 @@ def _confirmar_abertura(ctx: Ctx, p: dict) -> str:
     extra = f"\n_(a placa é do {p['dono']}; você disse {p['cliente_falado']})_" if p.get("cliente_falado") and not p["novo"] else ""
     if p["novo"]:
         modelo = p["modelo"] if p.get("consultou") else f"{p['modelo']} — não consegui consultar a placa"
-        return f"{CAB}Placa nova: {modelo} (`{p['placa']}`), cliente *{nome}*.\n*1* — Criar · *0* — Cancelar"
+        return f"{CAB}Placa nova: {modelo} (`{p['placa']}`), cliente *{nome}*{f" ({p['telefone']})" if p.get('telefone') else ''}.\n*1* — Criar · *0* — Cancelar"
     return f"{CAB}Abrir OS para *{p['modelo']}* (`{p['placa']}`) — {nome}?{extra}\n*1* — Sim · *0* — Cancelar"
 
 
@@ -353,6 +353,11 @@ def _abrir_veiculo_existente(ctx: Ctx, v: dict, relato: Optional[str], falado: O
                                      "dono": dono, "relato": relato, "cliente_falado": falado if divergente else None})
 
 
+def _telefone_valido(tel: str) -> bool:
+    """DDD + número (10 ou 11 dígitos), aceitando o 55 na frente."""
+    return len(tel) in (10, 11) or (len(tel) in (12, 13) and tel.startswith("55"))
+
+
 def _abrir(ctx: Ctx, d, *, cliente_nome: Optional[str] = None, relato: Optional[str] = None) -> str:
     nome = d.cliente_nome or cliente_nome
     relato = d.relato_problema or relato
@@ -363,15 +368,19 @@ def _abrir(ctx: Ctx, d, *, cliente_nome: Optional[str] = None, relato: Optional[
         v = _veiculo_por_placa(ctx, placa)
         if v:
             return _abrir_veiculo_existente(ctx, v, relato, nome)
+        telefone = limpar_telefone(d.cliente_telefone or "")
         if not nome:
-            sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "nome", "placa": placa, "relato": relato})
+            sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "nome", "placa": placa, "relato": relato, "telefone": telefone})
             return f"{CAB}Placa nova (`{placa}`). Qual o nome do cliente?"
+        if not _telefone_valido(telefone):
+            sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "telefone", "placa": placa, "cliente_nome": nome, "relato": relato})
+            return f"{CAB}Cliente novo: *{nome}*. Qual o telefone dele com DDD?"
         dados = _consultar_placa(placa)
         marca_modelo = f"{(dados or {}).get('marca', '')} {(dados or {}).get('modelo', '')}".strip()
         return _confirmar_abertura(ctx, {"novo": True, "placa": placa, "cliente_nome": nome, "relato": relato, "consultou": bool(marca_modelo),
                                          "modelo": marca_modelo or "Veículo não identificado", "cor": (dados or {}).get("cor") or None,
                                          "ano": int(dados["ano"]) if dados and str(dados.get("ano", "")).isdigit() else None,
-                                         "telefone": limpar_telefone(d.cliente_telefone or "")})
+                                         "telefone": telefone})
     if not nome:
         sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "placa_ou_nome", "relato": relato})
         return f"{CAB}Qual a placa ou o nome do cliente?"
@@ -498,13 +507,18 @@ def responder_estado(ctx: Ctx, texto: str) -> Optional[str]:
     if estado == "AGUARDANDO_DADOS_ABERTURA":
         if len(palavras) > 6:
             return None  # frase longa: é outro pedido, não o nome nem a placa
+        if p.get("faltando") == "telefone":
+            tel = limpar_telefone(texto)
+            if not _telefone_valido(tel):
+                return f"{CAB}Não entendi o telefone. Manda com DDD (ex.: 11 98765-4321) ou *0* para cancelar."
+            return _abrir(ctx, _Dados(placa=p["placa"], cliente_nome=p["cliente_nome"], cliente_telefone=tel), relato=p.get("relato"))
         placa = _placa(texto)
         if placa:
             return _abrir(ctx, _Dados(placa=placa), cliente_nome=p.get("cliente_nome"), relato=p.get("relato"))
         if p.get("faltando") == "placa":
             return f"{CAB}Isso não parece uma placa. Manda os 7 caracteres (ex.: ABC1D23) ou *0* para cancelar."
         if p.get("faltando") == "nome":
-            return _abrir(ctx, _Dados(placa=p["placa"], cliente_nome=texto.strip()[:150]), relato=p.get("relato"))
+            return _abrir(ctx, _Dados(placa=p["placa"], cliente_nome=texto.strip()[:150], cliente_telefone=p.get("telefone")), relato=p.get("relato"))
         return _abrir(ctx, _Dados(cliente_nome=texto.strip()[:150]), relato=p.get("relato"))
     return None
 
