@@ -1,10 +1,10 @@
-"""Telefone único por oficina (não no sistema todo) + bot recusa número ativo em mais de uma oficina."""
+"""Telefone único por oficina (não no sistema todo) + bot ignora número ativo em mais de uma oficina."""
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
-import modules.bot.service as bot_svc
+import modules.bot.identidade as bot_id
 import modules.usuarios.service as usu_svc
 
 
@@ -20,8 +20,12 @@ class _Tabela:
         self.filtros.append((col, val))
         return self
 
+    def like(self, col, padrao):  # só o formato '%sufixo' que o bot usa
+        self.filtros.append((col, lambda v: str(v or "").endswith(padrao.lstrip("%"))))
+        return self
+
     def execute(self):
-        dados = [r for r in self.linhas if all(r.get(c) == v for c, v in self.filtros)]
+        dados = [r for r in self.linhas if all(v(r.get(c)) if callable(v) else r.get(c) == v for c, v in self.filtros)]
         return SimpleNamespace(data=dados)
 
 
@@ -52,17 +56,18 @@ def test_editar_o_proprio_usuario_nao_conflita(monkeypatch):
     usu_svc._garantir_telefone_unico("11999998888", "empA", "u1")
 
 
-def test_bot_recusa_numero_ativo_em_duas_oficinas(monkeypatch):
+def test_bot_ignora_numero_ativo_em_duas_oficinas(monkeypatch):
     dois = USUARIOS + [{"id": "u2", "empresa_id": "empB", "telefone": "11999998888", "ativo": True, "nome": "Zé"}]
-    _fake(monkeypatch, bot_svc, dois)
-    with pytest.raises(HTTPException) as exc:
-        bot_svc.identificar_mecanico("11999998888")
-    assert exc.value.status_code == 403
-    assert "mais de uma oficina" in exc.value.detail
+    _fake(monkeypatch, bot_id, dois)
+    monkeypatch.setattr(bot_id, "_exigir_empresa_ativa", lambda *_: pytest.fail("não podia nem chegar na empresa"))
+    assert bot_id.identificar("5511999998888") is None
 
 
 def test_bot_segue_normal_com_uma_oficina(monkeypatch):
-    _fake(monkeypatch, bot_svc, USUARIOS)
-    monkeypatch.setattr(bot_svc, "_exigir_empresa_ativa", lambda *_: None)
-    monkeypatch.setattr(bot_svc, "_exigir_recurso_bot", lambda *_: None)
-    assert bot_svc.identificar_mecanico("11999998888") == {"mecanico_id": "u1", "empresa_id": "empA", "nome": "Zé"}
+    import core.assinaturas as ass
+    _fake(monkeypatch, bot_id, USUARIOS)
+    monkeypatch.setattr(bot_id, "_exigir_empresa_ativa", lambda *_: None)
+    monkeypatch.setattr(ass, "obter_contexto_limites", lambda _e: ({}, {"recursos": {"bot_whatsapp": True}}))
+    monkeypatch.setattr(ass, "_exigir_assinatura_ativa", lambda _a: None)
+    quem = bot_id.identificar("5511999998888")  # o WhatsApp entrega com 55; o cadastro guarda sem
+    assert (quem["usuario_id"], quem["empresa_id"], quem["nome"], quem["chave"]) == ("u1", "empA", "Zé", "1199998888")

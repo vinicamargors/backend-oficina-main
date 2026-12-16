@@ -1,0 +1,16 @@
+{
+  "name": "mecanify-whatsapp-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ponte entre o WhatsApp (Baileys) e a API do Mecanify. Só repassa mensagens; quem decide é a API.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.2.3",
+    "pino": "9.14.0"
+  }
+}

@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 import core.assinaturas as core_ass
 import modules.assinaturas.service as ass_svc
-import modules.bot.service as bot_svc
+import modules.bot.identidade as bot_id
 import modules.equipe.service as eq_svc
 import modules.fiscal.config_service as cfg_svc
 import modules.fiscal.emissao_service as emi_svc
@@ -149,8 +149,7 @@ def test_f806_asaas_garantir_cliente_verifica_external_reference(monkeypatch):
 
 
 def test_x880_e_f8dc_bot_telefone_vazio_e_ponto_almoco():
-    with pytest.raises(HTTPException):
-        bot_svc.identificar_mecanico("abc---")
+    assert bot_id.identificar("abc---") is None
 
     pontos = [
         {"data": "2026-12-10", "hora": "08:00:00", "tipo": "ENTRADA"},

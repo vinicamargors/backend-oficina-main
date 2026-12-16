@@ -4,6 +4,7 @@
 set -euo pipefail
 
 source /etc/autotec/vm.conf      # SECRET_OCID, REPO_URL, GIT_BRANCH (escrito pelo cloud-init)
+export COMPOSE_PROFILES        # opcional, por VM: 'bot' liga o container do WhatsApp só nesta VM (ver RUNBOOK, Bot WhatsApp)
 umask 077
 
 # 1) Vault -> /etc/autotec/api.env (formato KEY=VALUE, um por linha). Rotacionar segredo = editar no Vault.

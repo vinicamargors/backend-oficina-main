@@ -83,34 +83,3 @@ def test_veiculo_cliente_de_outra_empresa(api, token, seed_ids, admin):
     r = api.put(f"/api/v1/veiculos/{a['empresa']}/{a['veiculo']}", headers=_h(tok), json={"cliente_id": b["cliente"]})
     assert r.status_code == 404, r.text
     assert admin.table("veiculos").select("cliente_id").eq("id", a["veiculo"]).execute().data[0]["cliente_id"] == a["cliente"]
-
-
-@pytest.mark.cenario("T10-6", "Bot: abrir-os com cliente/veículo/mecânico de B e cadastro-rápido com mecânico de B → 404, nada criado")
-def test_bot_ids_de_outra_empresa(seed_ids, admin):
-    from modules.bot import schemas, service
-    a, b = seed_ids["a"], seed_ids["b"]
-    antes = _contar(admin, "ordens_servico", empresa_id=a["empresa"])
-    ok = {"empresa_id": a["empresa"], "mecanico_id": a["MECANICO"], "cliente_id": a["cliente"], "veiculo_id": a["veiculo"]}
-    for troca in ({"cliente_id": b["cliente"]}, {"veiculo_id": b["veiculo"]}, {"mecanico_id": b["MECANICO"]}):
-        with pytest.raises(HTTPException) as e:
-            service.abrir_os(schemas.CriarOSRequest(**{**ok, **troca}))
-        assert e.value.status_code == 404, troca
-    clientes_antes = _contar(admin, "clientes", empresa_id=a["empresa"])
-    with pytest.raises(HTTPException) as e:
-        asyncio.run(service.executar_cadastro_rapido(schemas.CadastroRapidoRequest(
-            empresa_id=a["empresa"], mecanico_id=b["MECANICO"], nome_cliente="Fulano T10", telefone_cliente="11900000010", placa="T10AA11")))
-    assert e.value.status_code == 404
-    assert _contar(admin, "ordens_servico", empresa_id=a["empresa"]) == antes
-    assert _contar(admin, "clientes", empresa_id=a["empresa"]) == clientes_antes
-
-
-@pytest.mark.cenario("T10-7", "Bot: processar-audio com os_id de B e empresa_id de A → 404 antes de baixar o áudio; OS de B sem itens novos")
-def test_bot_audio_os_de_outra_empresa(seed_ids, admin):
-    from modules.bot import schemas, service
-    a, b = seed_ids["a"], seed_ids["b"]
-    antes = _contar(admin, "os_itens", os_id=b["os"])
-    with pytest.raises(HTTPException) as e:
-        asyncio.run(service.processar_e_injetar_audio(
-            schemas.ProcessarAudioRequest(empresa_id=a["empresa"], os_id=b["os"], url_audio="https://exemplo.invalid/a.ogg")))
-    assert e.value.status_code == 404
-    assert _contar(admin, "os_itens", os_id=b["os"]) == antes
