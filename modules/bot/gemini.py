@@ -47,7 +47,7 @@ class ItemExtraido(BaseModel):
 
 class ExtracaoComando(BaseModel):
     eh_demanda_os: bool
-    intencao: Literal["abrir_os", "lancar_itens", "alterar_status", "consultar_os", "trocar_os_foco", "sair_foco", "outro"]
+    intencao: Literal["abrir_os", "lancar_itens", "alterar_status", "consultar_os", "trocar_os_foco", "sair_foco", "enviar_orcamento", "outro"]
     os_referencia: OsRef
     dados_abertura: DadosAbertura
     itens: list[ItemExtraido]
@@ -87,6 +87,7 @@ Regras:
 - consultar_os: quer ver uma OS (preencha os_referencia, ou refere_os_em_foco=true se for 'essa/ela') ou a lista de OS/carros/clientes ('OS abertas', 'outra ordem', 'consultar clientes': quer_lista=true).
 - trocar_os_foco: 'agora tô mexendo na 01242', 'muda pro Civic do Marcos'. Sem citar qual ('trocar de OS'): os_referencia vazio.
 - sair_foco: 'sai dessa OS', 'não estou mais nessa', 'terminei com esse carro'.
+- enviar_orcamento: 'manda o orçamento pro cliente', 'envia o orçamento da 1239' (NÃO é alterar_status).
 - Só preencha os_referencia se a pessoa citou a OS/placa/cliente; senão deixe vazio (o sistema usa a OS em foco)."""
 
 

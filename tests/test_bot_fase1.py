@@ -167,7 +167,7 @@ def test_teto_por_minuto(bot, monkeypatch):
 def test_ajuda_uma_vez_a_cada_30_min(bot, monkeypatch):
     monkeypatch.setenv("BOT_WHATSAPP_SUPORTE", "+55 (11) 91234-5678")
     primeira = _msg("preciso de ajuda com o sistema", "w1")
-    assert primeira["acao"] == "responder" and primeira["texto"].startswith("🔧 Mande áudio, texto ou foto da nota")
+    assert primeira["acao"] == "responder" and primeira["texto"].startswith("🔧 *O que eu faço*")
     assert "suporte 5511912345678" in primeira["texto"]
     assert _msg("alguém aí?", "w2") == service.IGNORAR
     assert _msg(None, "w3", tipo="audio") == service.IGNORAR

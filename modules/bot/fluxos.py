@@ -12,6 +12,8 @@ from typing import Optional
 import httpx
 from fastapi import HTTPException
 
+from urllib.parse import quote
+
 from core.consulta import todas
 from core.pagamento import CREDITO, DEBITO, FORMAS_PAGAMENTO, calcular_taxa_cartao, valor_pago_pelo_cliente
 from core.database import supabase
@@ -197,6 +199,9 @@ def _seguir_com_os(ctx: Ctx, o: dict, pend: dict) -> str:
         return _detalhe_os(ctx, o)
     if acao == "status":
         return _pedir_status(ctx, o, pend["novo_status"], pend)
+    if acao == "orcamento":
+        sessao.focar(ctx.quem, o["id"])
+        return _link_orcamento(ctx, o)
     return _pedir_confirmacao_itens(ctx, o, pend["itens"])
 
 
@@ -515,16 +520,47 @@ def executar(ctx: Ctx, extr: ExtracaoComando) -> Optional[str]:
             if not abertas:
                 return f"{CAB}Não há OS aberta."
             return _pedir_escolha_os(ctx, abertas, {"acao": "foco"}, "Pra qual OS você quer ir?")
-        tipo, achado = _resolver_os(ctx, extr.os_referencia, usar_foco=extr.intencao == "alterar_status")
+        tipo, achado = _resolver_os(ctx, extr.os_referencia, usar_foco=extr.intencao in ("alterar_status", "enviar_orcamento"))
         if tipo == "nada":
             return CAB + achado
-        pend = {"acao": "foco"} if extr.intencao == "trocar_os_foco" else {
-            "acao": "status", "novo_status": extr.novo_status, "forma": extr.forma_pagamento, "parcelas": extr.parcelas}
+        if extr.intencao == "trocar_os_foco":
+            pend = {"acao": "foco"}
+        elif extr.intencao == "enviar_orcamento":
+            pend = {"acao": "orcamento"}
+        else:
+            pend = {"acao": "status", "novo_status": extr.novo_status, "forma": extr.forma_pagamento, "parcelas": extr.parcelas}
         if tipo == "lista":
             return _pedir_escolha_os(ctx, achado, pend, "Qual OS?")
         return _seguir_com_os(ctx, achado, pend)
     except HTTPException as exc:
         return f"{CAB}⚠ {exc.detail}"
+
+
+def _link_orcamento(ctx: Ctx, o: dict) -> str:
+    """Link wa.me com o orçamento para o celular do cliente (mesmo texto da tela da OS). Quem envia é a pessoa, do WhatsApp dela."""
+    os_row = supabase.table("ordens_servico").select("descricao_problema, clientes(nome, telefone)").eq("id", o["id"]).execute().data
+    cli = ((os_row[0] if os_row else {}).get("clientes") or {})
+    itens = supabase.table("os_itens").select("nome_item, quantidade, venda_unitario").eq("os_id", o["id"]).execute().data or []
+    emp = supabase.table("empresas").select("nome_fantasia").eq("id", ctx.empresa).execute().data
+    cfg = supabase.table("configuracoes_empresa").select("chave_pix").eq("empresa_id", ctx.empresa).execute().data
+    v = o.get("veiculos") or {}
+    pix = ((cfg[0] if cfg else {}).get("chave_pix") or "").strip()
+    linhas = [f"• {i['quantidade']:g}x {i['nome_item']}: *{precos.brl(float(i['quantidade']) * float(i['venda_unitario'] or 0))}*" for i in itens]
+    problema = (os_row[0] if os_row else {}).get("descricao_problema")
+    texto = "\n".join(x for x in [
+        f"*{((emp[0] if emp else {}).get('nome_fantasia') or 'Mecanify').upper()} — ORÇAMENTO / OS {_num(o)}*",
+        f"Olá, *{cli.get('nome') or 'Cliente'}*! Segue o detalhamento do veículo *{v.get('modelo') or 'Veículo'} ({v.get('placa') or ''})*:",
+        f"\n*Relato/Diagnóstico:* {problema}" if problema else "",
+        "\n*Peças e Serviços:*\n" + "\n".join(linhas) if linhas else "\n_Itens em levantamento técnico._",
+        f"\n*VALOR TOTAL: {precos.brl(float(o.get('total_geral') or 0))}*",
+        f"*Chave PIX:* {pix}" if pix else "",
+        "\nPodemos prosseguir com o serviço?",
+    ] if x)
+    fone = "".join(c for c in (cli.get("telefone") or "") if c.isdigit())
+    if fone and not (fone.startswith("55") and len(fone) >= 12):
+        fone = "55" + fone
+    aviso = "" if fone else "\n_(cliente sem telefone: escolha o contato ao abrir)_"
+    return f"{CAB}Orçamento da OS *{_resumo(o)}* pronto. Toque pra enviar ao cliente:\nhttps://wa.me/{fone}?text={quote(texto)}{aviso}"
 
 
 def sair_do_foco(ctx: Ctx) -> str:

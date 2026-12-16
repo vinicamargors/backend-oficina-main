@@ -12,7 +12,15 @@ SAIR = {"sair", "voltar", "menu", "inicio"}
 RESP_AGRADECIMENTO = "Não há de que, precisando é só chamar."
 RESP_CANCELADO = "Cancelado."
 RESP_PENDENTE = "Responda *1* para confirmar ou *0* para cancelar."
-RESP_AJUDA = "🔧 Mande áudio, texto ou foto da nota pra abrir ou lançar numa OS."
+RESP_AJUDA = ("🔧 *O que eu faço* (por texto ou áudio):\n"
+              "• *Abrir OS*: 'abre OS pro Civic ABC1D23 do Marcos, barulho na suspensão'\n"
+              "• *Lançar peças e mão de obra*: 'lança 4 óleo 5W30 a 45 e mão de obra 120 na 1239'\n"
+              "• *Foto da nota* de peças: mando os itens pra você confirmar\n"
+              "• *Mudar etapa*: 'a 1239 tá pronta', 'começou a 1240'\n"
+              "• *Marcar paga*: 'a 1239 pagou no crédito em 3x'\n"
+              "• *Ver OS*: 'OS abertas', 'como tá a do Marcos?'\n"
+              "• *Orçamento pro cliente*: 'manda o orçamento da 1239' (te devolvo o link do WhatsApp do cliente)\n"
+              "• *Sair* da OS: 'sair'")
 MAX_PALAVRAS_SOCIAL = 4
 
 
