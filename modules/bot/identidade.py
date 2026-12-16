@@ -43,6 +43,7 @@ def identificar(telefone: Any) -> Optional[dict]:
         supabase.table("usuarios")
         .select("id, empresa_id, nome, cargo, telefone")
         .eq("ativo", True)
+        .not_.is_("empresa_id", "null")  # master não tem oficina: não usa o bot nem "empata" o telefone de outro cadastro
         .like("telefone", f"%{chave[-8:]}")
         .execute()
         .data

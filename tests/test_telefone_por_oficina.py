@@ -20,6 +20,10 @@ class _Tabela:
         self.filtros.append((col, val))
         return self
 
+    @property
+    def not_(self):  # só o '.not_.is_(col, "null")' que o bot usa
+        return SimpleNamespace(is_=lambda col, _v: (self.filtros.append((col, lambda v: v is not None)), self)[1])
+
     def like(self, col, padrao):  # só o formato '%sufixo' que o bot usa
         self.filtros.append((col, lambda v: str(v or "").endswith(padrao.lstrip("%"))))
         return self
@@ -71,3 +75,13 @@ def test_bot_segue_normal_com_uma_oficina(monkeypatch):
     monkeypatch.setattr(ass, "_exigir_assinatura_ativa", lambda _a: None)
     quem = bot_id.identificar("5511999998888")  # o WhatsApp entrega com 55; o cadastro guarda sem
     assert (quem["usuario_id"], quem["empresa_id"], quem["nome"], quem["chave"]) == ("u1", "empA", "Zé", "1199998888")
+
+
+def test_bot_ignora_master_sem_oficina_com_o_mesmo_telefone(monkeypatch):
+    import core.assinaturas as ass
+    com_master = USUARIOS + [{"id": "m1", "empresa_id": None, "telefone": "11999998888", "ativo": True, "nome": "Master"}]
+    _fake(monkeypatch, bot_id, com_master)
+    monkeypatch.setattr(bot_id, "_exigir_empresa_ativa", lambda *_: None)
+    monkeypatch.setattr(ass, "obter_contexto_limites", lambda _e: ({}, {"recursos": {"bot_whatsapp": True}}))
+    monkeypatch.setattr(ass, "_exigir_assinatura_ativa", lambda _a: None)
+    assert bot_id.identificar("5511999998888")["usuario_id"] == "u1"
