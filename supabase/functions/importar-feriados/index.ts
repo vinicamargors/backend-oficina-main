@@ -1,5 +1,7 @@
 // Importa os feriados do Brasil para public.feriados_brasil. Agendada 1 vez por ano (pg_cron, 2 de janeiro).
 // Porta de backend/scripts/importar_feriados_brasil.py: mesma fonte, mesma normalização, idempotente (upsert).
+// Ano que a fonte ainda não publicou: nacionais calculados e estaduais/municipais projetados do ano anterior (coluna projetado);
+// quando a fonte publicar, a próxima rodada apaga os projetados daquele ano e tipo e grava os reais.
 // Autenticação própria: o cabeçalho x-cron-secret é conferido no banco (feriados_cron_ok), por isso verify_jwt = false.
 // Publicada no projeto Supabase com verify_jwt desligado; esta cópia é o código-fonte versionado.
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -12,7 +14,7 @@ const FIXOS: [number, number, string][] = [
   [20, 11, "Consciência Negra"], [25, 12, "Natal"],
 ];
 
-type Linha = { data: string; ano: number; nome: string; tipo: string; uf: string; codigo_ibge: string };
+type Linha = { data: string; ano: number; nome: string; tipo: string; uf: string; codigo_ibge: string; projetado?: boolean };
 type Bruto = { data?: string; nome?: string; tipo?: string; uf?: string; codigo_ibge?: string | number };
 
 const iso = (a: number, m: number, d: number) => `${a}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
@@ -59,23 +61,67 @@ function nacionaisCalculados(ano: number): Linha[] {
   return normalizar(brutos);
 }
 
-async function buscar(anos: number[], log: string[]): Promise<Linha[]> {
+// Datas que andam com a Páscoa (dias a partir dela): Carnaval, Quarta de Cinzas, Páscoa, Sexta-Feira Santa e Corpus Christi.
+const MOVEIS = new Set([-48, -47, -46, -2, 0, 60]);
+const dias = (a: Date, b: Date) => Math.round((a.getTime() - b.getTime()) / 86400000);
+const pascoaUTC = (ano: number) => { const [m, d] = pascoa(ano); return new Date(Date.UTC(ano, m - 1, d)); };
+
+/** Ano que a fonte ainda não publicou: copia o ano anterior (data fixa no mesmo dia; data móvel acompanha a Páscoa). */
+function projetar(anterior: Linha[], ano: number): Linha[] {
+  const antes = pascoaUTC(ano - 1);
+  const agora = pascoaUTC(ano);
+  const saida: Linha[] = [];
+  for (const l of anterior) {
+    const [, mes, dia] = l.data.split("-").map(Number);
+    const off = dias(new Date(Date.UTC(ano - 1, mes - 1, dia)), antes);
+    const alvo = MOVEIS.has(off) ? new Date(agora.getTime() + off * 86400000) : new Date(Date.UTC(ano, mes - 1, dia));
+    if (!MOVEIS.has(off) && alvo.getUTCMonth() !== mes - 1) continue; // 29 de fevereiro em ano não bissexto
+    saida.push({ ...l, data: iso(alvo.getUTCFullYear(), alvo.getUTCMonth() + 1, alvo.getUTCDate()), ano: alvo.getUTCFullYear(), projetado: true });
+  }
+  return dedup(saida);
+}
+function dedup(ls: Linha[]): Linha[] {
+  const m = new Map<string, Linha>();
+  for (const l of ls) m.set([l.data, l.tipo, l.uf, l.codigo_ibge].join("|"), l);
+  return [...m.values()];
+}
+
+async function doBanco(supabase: ReturnType<typeof createClient>, ano: number, tipo: string): Promise<Linha[]> {
+  const saida: Linha[] = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await supabase.from("feriados_brasil").select("data,ano,nome,tipo,uf,codigo_ibge").eq("ano", ano).eq("tipo", tipo).order("id").range(de, de + 999);
+    if (error) throw new Error(error.message);
+    saida.push(...(data as Linha[]));
+    if (data.length < 1000) return saida;
+  }
+}
+
+async function buscar(supabase: ReturnType<typeof createClient>, anos: number[], log: string[]): Promise<{ linhas: Linha[]; publicados: [number, string][] }> {
   const linhas: Linha[] = [];
+  const publicados: [number, string][] = [];
   for (const ano of anos) {
-    let achouNacional = false;
     for (const tipo of TIPOS) {
+      const T = tipo.toUpperCase();
       const resp = await fetch(`${BASE}/${tipo}/json/${ano}.json`);
       if (resp.status === 404) {
-        log.push(`${ano} ${tipo}: a fonte ainda não publicou`);
+        if (tipo === "nacional") {
+          linhas.push(...nacionaisCalculados(ano).map((l) => ({ ...l, projetado: true })));
+          log.push(`${ano} nacional: calculado`);
+        } else {
+          const anterior = linhas.filter((l) => l.ano === ano - 1 && l.tipo === T);
+          const base = anterior.length ? anterior : await doBanco(supabase, ano - 1, T);
+          const novas = projetar(base, ano);
+          linhas.push(...novas);
+          log.push(`${ano} ${tipo}: a fonte ainda não publicou; projetado do ano anterior (${novas.length})`);
+        }
         continue;
       }
       if (!resp.ok) throw new Error(`${ano} ${tipo}: fonte respondeu ${resp.status}`);
-      linhas.push(...normalizar(await resp.json()));
-      achouNacional ||= tipo === "nacional";
+      linhas.push(...normalizar(await resp.json()).map((l) => ({ ...l, projetado: false })));
+      publicados.push([ano, T]);
     }
-    if (!achouNacional) linhas.push(...nacionaisCalculados(ano));
   }
-  return linhas;
+  return { linhas, publicados };
 }
 
 Deno.serve(async (req) => {
@@ -89,7 +135,12 @@ Deno.serve(async (req) => {
     const hoje = Number(new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }).slice(0, 4));
     const anos: number[] = Array.isArray(corpo?.anos) && corpo.anos.every((a: unknown) => Number.isInteger(a)) ? corpo.anos : [hoje, hoje + 1, hoje + 2];
     const log: string[] = [];
-    const linhas = await buscar(anos, log);
+    const { linhas, publicados } = await buscar(supabase, anos, log);
+    // a fonte publicou: o que tinha sido projetado para esse ano e tipo sai (a data real pode ser outra)
+    for (const [ano, tipo] of publicados) {
+      const { error } = await supabase.from("feriados_brasil").delete().eq("ano", ano).eq("tipo", tipo).eq("projetado", true);
+      if (error) throw new Error(error.message);
+    }
     for (let i = 0; i < linhas.length; i += 1000) {
       const { error } = await supabase.from("feriados_brasil").upsert(linhas.slice(i, i + 1000), { onConflict: "data,tipo,uf,codigo_ibge" });
       if (error) throw new Error(error.message);
