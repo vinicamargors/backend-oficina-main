@@ -5,6 +5,7 @@ from core.errors import erro_auth
 from core.database import supabase, supabase_admin
 from core.security import limpar_telefone
 from core.assinaturas import gravar_plano, exigir_limite_funcionarios
+from modules.agenda.service import obter_config
 from .schemas import UsuarioCreate, UsuarioUpdate
 
 _erro_auth = erro_auth
@@ -194,10 +195,11 @@ def onboarding_oficina(auth_user):
 
     empresa = supabase.table("empresas").insert({
         "nome_fantasia": nome_oficina, "email": auth_user.email, "telefone": telefone,
-        "ativo": True,
+        "ativo": True, "onboarding_pendente": True,
     }).execute().data[0]
     try:
         gravar_plano(empresa["id"])
+        obter_config(empresa["id"])  # agenda com os padrões e o tipo "Atendimento" já na criação
         supabase.table("configuracoes_empresa").insert({
             "empresa_id": empresa["id"], "nome_exibicao": nome_oficina,
             "cor_primaria": "#1e3a8a", "cor_secundaria": "#f97316",
@@ -211,4 +213,5 @@ def onboarding_oficina(auth_user):
         supabase.table("empresas").delete().eq("id", empresa["id"]).execute()
         raise
     perfil.pop("senha_hash", None)
+    perfil["onboarding_pendente"] = True
     return perfil

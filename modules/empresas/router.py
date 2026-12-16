@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from typing import Optional
 from uuid import UUID
-from . import schemas, service
+from . import onboarding, schemas, service
 from core.security import validar_passaporte, exigir_cargos
 
 router = APIRouter(dependencies=[Depends(validar_passaporte)])
@@ -34,3 +34,8 @@ def get_configuracoes(empresa_id: UUID):
 @router.put("/{empresa_id}/configuracoes", dependencies=[Depends(exigir_cargos("DONO", "master"))])
 def put_configuracoes(empresa_id: UUID, config: schemas.ConfigUpdate):
     return service.atualizar_configuracoes(str(empresa_id), config)
+
+@router.post("/{empresa_id}/onboarding", dependencies=[Depends(exigir_cargos("DONO", "master"))])
+def post_onboarding(empresa_id: UUID, respostas: onboarding.OnboardingRespostas):
+    """Grava as respostas do onboarding (todas opcionais) e conclui; só vale para empresa recém-cadastrada."""
+    return onboarding.aplicar(str(empresa_id), respostas)

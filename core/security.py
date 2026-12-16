@@ -53,9 +53,10 @@ def validar_passaporte(request: Request, auth_user=Depends(validar_token)):
     usuario["sub"] = auth_user.id  # retrocompatibilidade até ajuste de /me
 
     if usuario.get("cargo") != "master":
-        empresa = supabase.table("empresas").select("ativo").eq("id", str(usuario.get("empresa_id"))).execute().data
+        empresa = supabase.table("empresas").select("ativo, onboarding_pendente").eq("id", str(usuario.get("empresa_id"))).execute().data
         if not empresa or not empresa[0].get("ativo"):
             raise HTTPException(status_code=403, detail="Empresa inativa ou suspensa.")
+        usuario["onboarding_pendente"] = bool(empresa[0].get("onboarding_pendente"))
 
     empresa_pedida = request.path_params.get("empresa_id") or request.query_params.get("empresa_id")
     if (
