@@ -60,6 +60,11 @@ def enviar_alerta_cancelamento(
         aceita_contato,
     )
 
+    return _enviar_email_fundador(destino, remetente, assunto, corpo)
+
+
+def _enviar_email_fundador(destino: str, remetente: str, assunto: str, corpo: str) -> bool:
+    """Texto simples via Resend ou SMTP. False se não há destino/canal configurado ou se o envio falhou."""
     if not destino:
         return False
 
@@ -97,11 +102,26 @@ def enviar_alerta_cancelamento(
                 srv.send_message(msg)
             return True
         except Exception as exc:
-            _log.error("Erro SMTP ao enviar alerta de cancelamento: %r", exc)
+            _log.error("Erro SMTP ao enviar alerta: %r", exc)
         return False
 
     return False
 
+
+_ALERTAS_BOT = {
+    "logged_out": "O WhatsApp derrubou a sessão do bot (logged out). O bot está parado até parear de novo: "
+                  "veja deploy/RUNBOOK.md, seção Bot WhatsApp.",
+    "reconectando_ha_10min": "O bot não consegue reconectar ao WhatsApp há mais de 10 minutos. Veja os logs do container whatsapp-bot.",
+}
+
+
+def enviar_alerta_bot(*, tipo: str, detalhe: Optional[str] = None) -> bool:
+    """Avisa o fundador que o bot de WhatsApp caiu. Destino: ALERTA_BOT_EMAIL (ou o e-mail de alertas de cancelamento)."""
+    destino = (os.getenv("ALERTA_BOT_EMAIL") or os.getenv("ALERTA_CANCELAMENTO_EMAIL") or "").strip()
+    remetente = os.getenv("EMAIL_REMETENTE", "Mecanify <nao-responder@mecanify.com.br>").strip()
+    corpo = _ALERTAS_BOT.get(tipo, tipo) + (f"\n\nDetalhe: {_sanitizar_log(detalhe)[:300]}" if detalhe else "")
+    _log.warning("BOT WHATSAPP: %s | %s", _sanitizar_log(tipo), _sanitizar_log(detalhe)[:200])
+    return _enviar_email_fundador(destino, remetente, f"[Mecanify] Bot WhatsApp: {tipo}", corpo)
 
 
 def enviar_email_avaliacao(

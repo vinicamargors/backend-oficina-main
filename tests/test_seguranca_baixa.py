@@ -9,7 +9,6 @@ from pydantic import ValidationError
 
 from core import assinaturas as ass_core
 from core import security as sec
-from modules.bot.schemas import ItemOS
 from modules.empresas.schemas import ConfigUpdate
 from modules.equipe.schemas import EnviarAvaliacaoRequest
 from modules.fiscal import emissao_service
@@ -70,13 +69,6 @@ def test_f1f0_verificar_plano_e_cota_falha_fechado_503(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         emissao_service._verificar_plano_e_cota("emp-1", {"cargo": "DONO"})
     assert exc.value.status_code == 503
-
-
-def test_fec3_item_os_rejeita_qtd_zero_e_valor_negativo():
-    with pytest.raises(ValidationError):
-        ItemOS(nome_item="Filtro", tipo="PECA", quantidade=0, venda_unitario=10.0)
-    with pytest.raises(ValidationError):
-        ItemOS(nome_item="Filtro", tipo="PECA", quantidade=1, venda_unitario=-5.0)
 
 
 def test_f327_logo_b64_rejeita_svg_e_aceita_png():

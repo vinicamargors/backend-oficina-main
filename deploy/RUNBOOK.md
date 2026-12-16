@@ -23,6 +23,11 @@ TUNNEL_TOKEN=...            # token do túnel da Cloudflare
 GHCR_USER=vinicamargors
 GHCR_READ_TOKEN=...         # PAT clássico só com read:packages
 GIT_READ_TOKEN=...          # PAT fine-grained: só o repo backend-oficina-main, Contents: read
+BOT_NUMERO=55...           # bot WhatsApp: número do chip, só dígitos (usado só para gerar o código de pareamento)
+# BOT_WHATSAPP_SUPORTE=55... # opcional: número de suporte citado na ajuda do bot
+# ALERTA_BOT_EMAIL=...       # opcional: quem recebe o alerta de queda do bot (senão ALERTA_CANCELAMENTO_EMAIL)
+# BOT_LIMITE_MSG_MIN=30      # opcional: teto de mensagens por minuto por telefone
+# BOT_TAG=<sha>             # opcional: fixa a versão do container do bot (rollback)
 # API_TAG=<sha>             # opcional: fixa a versão da API (rollback)
 # WEB_TAG=<sha>             # opcional: fixa a versão do front
 ```
@@ -101,3 +106,39 @@ Para restaurar o Storage: extraia o `.tar.gz` (uma pasta por bucket) e suba os a
 curl -fsS https://app.mecanify.com.br/api/v1/health      # {"status":"ok"}
 curl -fsSI https://app.mecanify.com.br/ | grep -i -E "x-frame|strict-transport|cache-control"
 ```
+
+## 7. Bot WhatsApp (chip dedicado, Baileys)
+
+Container `whatsapp-bot` (`deploy/docker-compose.yml`, profile `bot`). Plano: `docs/backlog/TO DO/PLANO_IMPLEMENTACAO_BOT_WHATSAPP.md`.
+**O chip só pode estar conectado em UMA VM.** As duas rodam o mesmo compose; só a VM com `COMPOSE_PROFILES=bot` sobe o bot. Sem failover:
+VM do bot caiu = bot fora até recriar e parear de novo (~15 min).
+
+**Ligar o bot numa VM (uma vez)**, via Bastion, nessa VM:
+
+```bash
+echo 'COMPOSE_PROFILES=bot' | sudo tee -a /etc/autotec/vm.conf      # só nesta VM; o cloud-init não sobrescreve
+sudo systemctl start autotec-deploy.service                         # ou esperar o timer (~2 min)
+sudo docker compose -f /opt/autotec/deploy/docker-compose.yml logs -f whatsapp-bot
+```
+
+**Parear (primeira vez, ou depois de `logged out` / VM recriada):** com `BOT_NUMERO` no Vault, o log mostra `CÓDIGO DE PAREAMENTO: XXXX-XXXX`.
+No celular do chip: WhatsApp > Aparelhos conectados > Conectar aparelho > **Conectar com número de telefone** e digite o código (vale poucos minutos;
+reiniciar o container gera outro). Sucesso = log `whatsapp conectado`.
+
+**Alerta `logged_out` (e-mail):** o WhatsApp derrubou a sessão. O container fica parado de propósito (reconectar não adianta). Apague a sessão e pareie de novo:
+
+```bash
+cd /opt/autotec/deploy
+sudo docker compose rm -sf whatsapp-bot
+sudo docker volume rm autotec_whatsapp_auth
+sudo docker compose up -d whatsapp-bot && sudo docker compose logs -f whatsapp-bot
+```
+
+**Alerta `reconectando_ha_10min`:** veja `logs whatsapp-bot`. `status 440` = o mesmo número está conectado em outro lugar (outra VM com o profile ligado?).
+`status 405/428` = a versão do Baileys ficou velha para o WhatsApp: atualizar `whatsapp-bot/package.json` e publicar.
+
+**Trocar o bot de VM:** na antiga, tire `COMPOSE_PROFILES=bot` do `vm.conf` e `docker compose rm -sf whatsapp-bot`; na nova, ligue e pareie (o volume da sessão não migra).
+
+**Conferir:** `docker compose ps` mostra `whatsapp-bot` healthy só na VM escolhida. `/health` do container (rede interna) devolve `{"conectado":true,...}`.
+Logs nunca trazem número completo nem texto de mensagem: só os 4 últimos dígitos.
+Se aparecer `lid_sem_pn`, o WhatsApp mandou um contato só com LID e sem número: esse colaborador não recebe resposta até o número aparecer.

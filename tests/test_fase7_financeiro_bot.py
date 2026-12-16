@@ -1,4 +1,4 @@
-"""Fase 7 (T-003): período do Financeiro no banco, resumo do estoque e bot (domínios, async, match exato). Sem rede."""
+"""Fase 7 (T-003): período do Financeiro no banco, resumo do estoque. Sem rede."""
 import os
 
 os.environ.setdefault("SUPABASE_URL", "http://localhost")
@@ -15,8 +15,6 @@ import pytest
 from fastapi import HTTPException
 
 from core import tempo
-from modules.bot import service as bot
-from modules.bot.schemas import ProcessarAudioRequest
 from modules.estoque import service as estoque
 from modules.financeiro import service as fin
 
@@ -165,87 +163,3 @@ def test_resumo_estoque(monkeypatch):
     assert estoque.resumo_estoque(E) == estoque.listar_estoque(E)["stats"] == {
         "total_itens": 3, "estoque_baixo": 1, "valor_total_custo": 148.0, "valor_total_venda": 255.25}
     assert estoque.resumo_estoque(E, "pneus")["total_itens"] == 1
-
-
-# ------------------------------------------------------------------ bot
-@pytest.mark.cenario("F7-B1", "url_audio: só https de domínio da lista (ou subdomínio); fora da lista ou lista vazia → erro antes de baixar")
-def test_dominios(monkeypatch):
-    monkeypatch.setenv("BOT_AUDIO_DOMAINS", "midia.exemplo.com, wa.net")
-    bot.validar_url_audio("https://midia.exemplo.com/a.ogg")
-    bot.validar_url_audio("https://cdn.wa.net/a.ogg")
-    for ruim in ("https://evil.com/a.ogg", "https://wa.net.evil.com/a.ogg", "http://wa.net/a.ogg",
-                 "https://evil.com/?x=wa.net", "https://wa.net@evil.com/a.ogg", "file:///etc/passwd", "", "http://169.254.169.254/"):
-        with pytest.raises(HTTPException) as e:
-            bot.validar_url_audio(ruim)
-        assert e.value.status_code == 400, ruim
-    monkeypatch.delenv("BOT_AUDIO_DOMAINS")
-    with pytest.raises(HTTPException) as e:
-        bot.validar_url_audio("https://wa.net/a.ogg")
-    assert e.value.status_code == 503
-
-
-@pytest.mark.cenario("F7-B2", "Normalização de nome de peça")
-def test_normalizar():
-    assert bot.normalizar_nome("  Filtro  de ÓLEO! ") == "filtro de oleo" == bot.normalizar_nome("filtro de oleo")
-
-
-class _Tabelas:
-    def __init__(self, estoque): self.estoque, self.itens = estoque, []
-    def table(self, nome): self.nome = nome; return self
-    def select(self, *_): return self
-    def eq(self, *_): return self
-    def insert(self, d): self.itens.append(d); return self
-    def execute(self):
-        if self.nome == "empresas":
-            return SimpleNamespace(data=[{"id": E, "ativo": True}])
-        return SimpleNamespace(data=self.estoque if self.nome == "estoque" else [])
-
-
-@pytest.mark.cenario("F7-B3", "processar-audio: domínio fora → 400 sem baixar; Gemini chamado com await no cliente async; match exato, sem match vai sem estoque_id")
-def test_processar_audio(monkeypatch):
-    monkeypatch.setenv("BOT_AUDIO_DOMAINS", "wa.net")
-    baixados, chamadas_gemini, baixas = [], [], []
-
-    def stream(_method, url):
-        import contextlib
-
-        class _Resp:
-            headers = {"content-type": "audio/ogg"}
-            def raise_for_status(self): return None
-            async def aiter_bytes(self):
-                yield b"x"
-
-        @contextlib.asynccontextmanager
-        async def _cm():
-            baixados.append(url)
-            yield _Resp()
-
-        return _cm()
-
-    async def gerar(**kw):
-        chamadas_gemini.append(kw)
-        return SimpleNamespace(text=json.dumps({"itens": [
-            {"tipo": "PECA", "nome_item": "Filtro de Óleo", "quantidade": 1, "venda_unitario": 50},
-            {"tipo": "PECA", "nome_item": "filtro", "quantidade": 1, "venda_unitario": 10},      # parcial: não casa
-            {"tipo": "MAO_OBRA", "nome_item": "Mão de obra - troca", "quantidade": 1, "venda_unitario": 80}]}))
-
-    tabelas = _Tabelas([{"id": "est-oleo", "nome": "filtro de oleo", "custo": 20, "quantidade": 5},
-                        {"id": "est-ar", "nome": "Filtro de ar", "custo": 9, "quantidade": 5}])
-    monkeypatch.setattr(bot, "supabase", tabelas)
-    monkeypatch.setattr(bot, "http_client", SimpleNamespace(stream=stream))
-    monkeypatch.setattr(bot, "gemini_client", SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=gerar))))
-    monkeypatch.setattr(bot, "baixar_estoque", lambda i, e, q: baixas.append((i, q)))
-    monkeypatch.setattr(bot, "recalcular_totais_os", lambda _: None)
-    monkeypatch.setattr(bot, "garantir_da_empresa", lambda *a, **k: None)  # T-010: a OS é da empresa (o isolamento tem teste próprio)
-    monkeypatch.setattr(bot, "_exigir_recurso_bot", lambda *a, **k: None)
-
-    ruim = ProcessarAudioRequest(empresa_id=E, os_id="os1", url_audio="https://evil.com/a.ogg")
-    with pytest.raises(HTTPException) as e:
-        asyncio.run(bot.processar_e_injetar_audio(ruim))
-    assert e.value.status_code == 400 and baixados == [] and chamadas_gemini == []
-
-    asyncio.run(bot.processar_e_injetar_audio(ProcessarAudioRequest(empresa_id=E, os_id="os1", url_audio="https://wa.net/a.ogg")))
-    assert baixados == ["https://wa.net/a.ogg"] and len(chamadas_gemini) == 1
-    assert baixas == [("est-oleo", 1)]
-    assert [(i["nome_item"], i["estoque_id"], i["custo_unitario"]) for i in tabelas.itens] == [
-        ("Filtro de Óleo", "est-oleo", 20.0), ("filtro", None, None), ("Mão de obra - troca", None, None)]

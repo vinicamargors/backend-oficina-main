@@ -19,7 +19,6 @@ import core.security as security
 from core.errors import supabase_exception_handler
 from core.pagamento import FORMAS_PAGAMENTO
 from main import app
-from modules.bot.schemas import CadastroRapidoRequest
 from modules.clientes.schemas import ClienteCreate, ClienteUpdate
 from modules.empresas.schemas import ConfigUpdate
 from modules.equipe.schemas import EscalaFolgaCreate, LancarFolhaInput, PontoEletronicoCreate
@@ -70,7 +69,6 @@ BASE = {
     EstoqueCreate: dict(nome="a", empresa_id=E),
     UsuarioCreate: dict(nome="a", email="a@b.com", cargo="DONO", senha="123456"),
     OSItemCreate: dict(tipo="PECA", nome_item="a"),
-    CadastroRapidoRequest: dict(empresa_id=E, mecanico_id=U, nome_cliente="a", telefone_cliente="1", placa="A"),
 }
 LIMITES = [  # (modelo, campo, limite)
     (ClienteCreate, "nome", 150), (ClienteCreate, "telefone", 20), (ClienteCreate, "cpf_cnpj", 20),
@@ -82,7 +80,6 @@ LIMITES = [  # (modelo, campo, limite)
     (UsuarioCreate, "nome", 100), (UsuarioUpdate, "nome", 100),
     (OSItemCreate, "nome_item", 200), (OSItemUpdate, "nome_item", 200),
     (ConfigUpdate, "whatsapp", 30), (ConfigUpdate, "chave_pix", 100), (ConfigUpdate, "inscricao_estadual", 50),
-    (CadastroRapidoRequest, "nome_cliente", 150), (CadastroRapidoRequest, "telefone_cliente", 20), (CadastroRapidoRequest, "placa", 10),
     (EscalaFolgaCreate, "observacoes", 500),
 ]
 

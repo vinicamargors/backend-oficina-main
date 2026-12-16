@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 import core.security as sec
-import modules.bot.service as bot_svc
+import modules.bot.identidade as bot_id
 import modules.empresas.service as emp_svc
 import modules.usuarios.service as usu_svc
 from modules.empresas.schemas import EmpresaUpdate
@@ -54,26 +54,24 @@ def test_f100_atualizar_usuario_nao_reseta_senha_de_outro_usuario_via_email(monk
 
 
 def test_x804_validar_passaporte_bloqueia_empresa_desativada(monkeypatch):
-    """X-804edb9de2: empresa inativa bloqueia validar_passaporte e identificar_mecanico."""
+    """X-804edb9de2: empresa inativa bloqueia validar_passaporte e o bot (identificar devolve None = silêncio)."""
     def fake_table(nome):
         if nome == "usuarios":
-            data = [{"id": "u1", "empresa_id": "emp1", "cargo": "DONO", "ativo": True, "nome": "João"}]
+            data = [{"id": "u1", "empresa_id": "emp1", "cargo": "DONO", "ativo": True, "nome": "João", "telefone": "11999998888"}]
         else:
             data = [{"id": "emp1", "ativo": False}]
-        t = SimpleNamespace(select=lambda *a: t, eq=lambda *a: t, execute=lambda: SimpleNamespace(data=data))
+        t = SimpleNamespace(select=lambda *a: t, eq=lambda *a: t, like=lambda *a: t, execute=lambda: SimpleNamespace(data=data))
         return t
 
     monkeypatch.setattr(sec, "supabase", SimpleNamespace(table=fake_table))
-    monkeypatch.setattr(bot_svc, "supabase", SimpleNamespace(table=fake_table))
+    monkeypatch.setattr(bot_id, "supabase", SimpleNamespace(table=fake_table))
 
     req = Request({"type": "http", "path_params": {}, "query_string": b""})
     with pytest.raises(HTTPException) as exc1:
         sec.validar_passaporte(req, auth_user=SimpleNamespace(id="u1"))
     assert exc1.value.status_code == 403
 
-    with pytest.raises(HTTPException) as exc2:
-        bot_svc.identificar_mecanico("11999998888")
-    assert exc2.value.status_code == 403
+    assert bot_id.identificar("5511999998888") is None
 
 
 def test_x378_atualizar_empresa_rejeita_cnpj_duplicado(monkeypatch):
