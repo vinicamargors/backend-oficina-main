@@ -106,6 +106,28 @@ def _registrar(quem: dict, tipo: str, intencao: Optional[str], uso, ms: int, suc
         _log.warning("bot: falha ao registrar consumo de IA: %r", exc)
 
 
+def _chamar(quem: dict, tipo: str, partes: list, prompt: str, schema, completar, intencao) -> BaseModel:
+    """Uma chamada ao Gemini com schema estrito; sempre grava o consumo (sucesso ou falha)."""
+    inicio = time.monotonic()
+    uso, resultado = None, None
+    try:
+        resp = _cliente().models.generate_content(
+            model=MODELO, contents=partes,
+            config=types.GenerateContentConfig(system_instruction=prompt, response_mime_type="application/json",
+                                               response_schema=schema, temperature=0),
+        )
+        uso = getattr(resp, "usage_metadata", None)
+        resultado = schema.model_validate(completar(json.loads(resp.text)))
+        return resultado
+    except GeminiIndisponivel:
+        raise
+    except Exception as exc:
+        _log.warning("bot: Gemini falhou: %r", exc)
+        raise GeminiIndisponivel(str(exc)) from exc
+    finally:
+        _registrar(quem, tipo, intencao(resultado) if resultado else None, uso, int((time.monotonic() - inicio) * 1000), resultado is not None)
+
+
 def extrair_comando(quem: dict, tipo: str, texto: Optional[str], audio: Optional[bytes], mimetype: Optional[str],
                     os_foco_resumo: Optional[str]) -> ExtracaoComando:
     """Uma chamada por mensagem. Entrada: a mensagem + a OS em foco (nada de histórico)."""
@@ -114,21 +136,47 @@ def extrair_comando(quem: dict, tipo: str, texto: Optional[str], audio: Optional
         partes.append(f"Mensagem: {texto}")
     if audio:
         partes.append(types.Part.from_bytes(data=audio, mime_type=(mimetype or "audio/ogg").split(";")[0].strip()))
-    inicio = time.monotonic()
-    uso, resultado = None, None
-    try:
-        resp = _cliente().models.generate_content(
-            model=MODELO, contents=partes,
-            config=types.GenerateContentConfig(system_instruction=PROMPT, response_mime_type="application/json",
-                                               response_schema=ExtracaoComando, temperature=0),
-        )
-        uso = getattr(resp, "usage_metadata", None)
-        resultado = ExtracaoComando.model_validate(_completar(json.loads(resp.text)))
-        return resultado
-    except GeminiIndisponivel:
-        raise
-    except Exception as exc:
-        _log.warning("bot: Gemini falhou: %r", exc)
-        raise GeminiIndisponivel(str(exc)) from exc
-    finally:
-        _registrar(quem, tipo, resultado.intencao if resultado else None, uso, int((time.monotonic() - inicio) * 1000), resultado is not None)
+    return _chamar(quem, tipo, partes, PROMPT, ExtracaoComando, _completar, lambda r: r.intencao)
+
+
+# ---------------------------------------------------------------- foto da nota
+class ItemNota(BaseModel):
+    descricao: str
+    quantidade: float = Field(..., description="1 se a nota não traz quantidade.")
+    valor_unitario: Optional[float] = Field(..., description="Preço UNITÁRIO pago, em reais. Só o que está escrito na nota; ilegível = null.")
+
+
+class ExtracaoNota(BaseModel):
+    eh_nota_ou_lista_pecas: bool
+    tipo_documento: Literal["cupom_fiscal", "danfe", "orcamento_autopecas", "manuscrito", "outro"]
+    fornecedor: Optional[str]
+    itens: list[ItemNota]
+    observacao_leitura: Optional[str] = Field(..., description="Avisa se parte da nota está cortada, borrada ou ilegível.")
+    os_referencia: OsRef
+
+
+def _completar_nota(d: dict) -> dict:
+    d.setdefault("eh_nota_ou_lista_pecas", False)
+    d.setdefault("tipo_documento", "outro")
+    d.setdefault("fornecedor", None)
+    d.setdefault("observacao_leitura", None)
+    bloco = d.get("os_referencia") if isinstance(d.get("os_referencia"), dict) else {}
+    d["os_referencia"] = {c: bloco.get(c) for c in OsRef.model_fields}
+    d["itens"] = [{"quantidade": 1, "valor_unitario": None, **i} for i in (d.get("itens") or []) if isinstance(i, dict)]
+    return d
+
+
+PROMPT_NOTA = """Você lê a FOTO de uma nota de compra de peças (cupom fiscal, DANFE, orçamento de autopeças ou lista manuscrita) de uma oficina mecânica brasileira.
+- Se a imagem não for uma nota ou lista de peças: eh_nota_ou_lista_pecas=false e itens vazio.
+- Liste cada linha de peça/produto com a quantidade e o preço UNITÁRIO. Se a nota só traz o total da linha, divida pela quantidade.
+- NUNCA invente item, quantidade ou preço. Ilegível = valor_unitario null e avise em observacao_leitura.
+- Ignore frete, taxas, totais gerais e dados do cliente.
+- A legenda da foto pode citar a OS ('nota da 1239', 'pro Civic do Marcos'): preencha os_referencia só se ela citar; senão deixe vazio."""
+
+
+def extrair_nota(quem: dict, legenda: Optional[str], imagem: bytes, mimetype: Optional[str], os_foco_resumo: Optional[str]) -> ExtracaoNota:
+    partes = [f"OS em foco: {os_foco_resumo or 'nenhuma'}"]
+    if legenda:
+        partes.append(f"Legenda: {legenda}")
+    partes.append(types.Part.from_bytes(data=imagem, mime_type=(mimetype or "image/jpeg").split(";")[0].strip()))
+    return _chamar(quem, "imagem", partes, PROMPT_NOTA, ExtracaoNota, _completar_nota, lambda r: "foto_nota")

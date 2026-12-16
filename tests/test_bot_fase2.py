@@ -194,12 +194,11 @@ def servico(monkeypatch):
     return SimpleNamespace(ctx=fluxos.Ctx(quem=quem, chave=quem["chave"], sessao=None), chamadas=chamadas, quem=quem)
 
 
-@pytest.mark.cenario("BOT2-13", "Áudio sem ia_audio recebe o aviso do plano e não chama o Gemini; foto com ia_audio ainda não existe")
+@pytest.mark.cenario("BOT2-13", "Áudio sem ia_audio recebe o aviso do plano e não chama o Gemini; foto também")
 def test_portao_ia_audio(servico):
     r = service._entender(servico.ctx, _evento("audio"))
     assert "plano Básico" in r and "lança 4 óleo 5W30" in r and servico.chamadas == []
-    servico.quem["recursos"]["ia_audio"] = True
-    assert service._entender(servico.ctx, _evento("imagem")) == service.RESP_FOTO and servico.chamadas == []
+    assert "plano Básico" in service._entender(servico.ctx, _evento("imagem")) and servico.chamadas == []
 
 
 @pytest.mark.cenario("BOT2-14", "Teto diário de IA: responde o limite, não chama o Gemini e avisa por e-mail só na primeira vez do dia")
@@ -238,3 +237,43 @@ def test_rascunho_expirado_avisa(servico, monkeypatch):
     monkeypatch.setattr(sessao, "limpar", lambda chave: None)
     assert service._estado(servico.ctx, _evento(texto="1")) == fluxos.RESP_EXPIROU
     assert service._estado(servico.ctx, _evento(texto="lança óleo")) is None
+
+
+# ------------------------------------------------------------------ Fase 3: foto da nota
+def _nota(**kw):
+    base = {"eh_nota_ou_lista_pecas": True, "tipo_documento": "cupom_fiscal", "itens": [{"descricao": "Pastilha de freio", "quantidade": 2, "valor_unitario": 100}]}
+    return gemini.ExtracaoNota.model_validate(gemini._completar_nota({**base, **kw}))
+
+
+@pytest.mark.cenario("BOT3-1", "Item da foto é sempre avulso: custo = nota, venda = custo + margem (ou a definir), custo da nota nunca aparece ao mecânico")
+def test_item_da_nota():
+    it = precos.montar_item_nota({"descricao": "Pastilha", "quantidade": 2, "valor_unitario": 100}, 40)
+    assert (it["estoque_id"], it["custo_unitario"], it["venda_unitario"], it["a_definir"]) == (None, 100, 140.0, False)
+    assert "custo" not in precos.linha_item(it, ver_custo=False) and "custo R$ 100,00" in precos.linha_item(it, ver_custo=True)
+    sem_margem = precos.montar_item_nota({"descricao": "Pastilha", "quantidade": 1, "valor_unitario": 100}, None)
+    assert sem_margem["venda_unitario"] == 0.0 and sem_margem["a_definir"] and sem_margem["custo_unitario"] == 100
+    ilegivel = precos.montar_item_nota({"descricao": "Disco", "quantidade": 1.5, "valor_unitario": None}, 40)
+    assert ilegivel["custo_unitario"] is None and ilegivel["quantidade"] == 2 and len(ilegivel["avisos"]) == 2
+
+
+@pytest.mark.cenario("BOT3-2", "Foto que não é nota devolve None (cai na ajuda); nota sem itens legíveis pede outra foto; legenda escolhe a OS")
+def test_executar_nota(ctx, monkeypatch):
+    assert fluxos.executar_nota(ctx, _nota(eh_nota_ou_lista_pecas=False, itens=[])) is None
+    assert "Não consegui ler itens" in fluxos.executar_nota(ctx, _nota(itens=[]))
+    monkeypatch.setattr(fluxos, "_margem", lambda _c: 40)
+    vistos = []
+    monkeypatch.setattr(fluxos, "_propor_itens", lambda c, itens, ref: vistos.append((itens, ref)) or "proposta")
+    r = fluxos.executar_nota(ctx, _nota(observacao_leitura="canto cortado", os_referencia={"numero": 1239}))
+    assert r.startswith("proposta") and "canto cortado" in r
+    assert vistos[0][1].numero == 1239 and vistos[0][0][0]["venda_unitario"] == 140.0
+
+
+@pytest.mark.cenario("BOT3-3", "Com ia_audio, a foto vai para extrair_nota (legenda inclusa) e o texto da resposta sai do fluxo")
+def test_imagem_usa_extrair_nota(servico, monkeypatch):
+    servico.quem["recursos"]["ia_audio"] = True
+    vistos = []
+    monkeypatch.setattr(gemini, "extrair_nota", lambda u, legenda, img, mime, foco: vistos.append((legenda, img)) or _nota())
+    monkeypatch.setattr(fluxos, "executar_nota", lambda c, n: "itens da nota")
+    req = EventoRequest(wamid="w9", telefone="5511999998888", tipo="imagem", texto="nota da 1239", midia_base64="AAAA", midia_mimetype="image/jpeg")
+    assert service._entender(servico.ctx, req) == "itens da nota"
+    assert vistos == [("nota da 1239", b"\x00\x00\x00")] and servico.chamadas == []
