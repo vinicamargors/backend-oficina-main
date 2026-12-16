@@ -1,0 +1,240 @@
+"""Bot de WhatsApp, Fase 2: regras puras (preço, quantidade, estoque), RBAC de status, confirmação atômica e portões do plano. Sem rede."""
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from modules.bot import camada0, fluxos, gemini, precos, service, sessao
+from modules.bot.schemas import EventoRequest
+
+
+def _extr(**kw):
+    return gemini.ExtracaoComando.model_validate(gemini._completar({"eh_demanda_os": True, **kw}))
+
+
+# ------------------------------------------------------------------ preço
+@pytest.mark.cenario("BOT2-1", "Tabela de preço: só venda = venda; custo+venda = os dois; só custo = margem; sem margem = a definir; mão de obra nunca tem custo")
+@pytest.mark.parametrize("tipo,custo,venda,margem,esperado", [
+    ("PECA", None, 500, 40, (None, 500, False)),
+    ("PECA", 50, 90, 40, (50, 90, False)),
+    ("PECA", 50, None, 40, (50, 70.0, False)),
+    ("PECA", 50, None, None, (50, 0.0, True)),
+    ("MAO_OBRA", 50, 180, 40, (None, 180, False)),
+    ("TERCEIRIZADO", 30, None, 40, (None, 0.0, True)),
+])
+def test_tabela_de_preco(tipo, custo, venda, margem, esperado):
+    r = precos.calcular_preco(tipo, custo, venda, margem, None)
+    assert (r["custo"], r["venda"], r["a_definir"]) == esperado
+
+
+@pytest.mark.cenario("BOT2-2", "Quantidade fracionada arredonda para cima e avisa; inteira passa direto")
+def test_quantidade():
+    assert precos.qtd_inteira(1.5) == (2, True)
+    assert precos.qtd_inteira(4) == (4, False)
+    assert precos.qtd_inteira(0) == (1, False)
+    it = precos.montar_item({"descricao": "Mão de obra", "tipo": "MAO_OBRA", "quantidade": 1.5, "valor_custo": None, "valor_venda": 100}, [], None)
+    assert it["quantidade"] == 2 and "você disse 1,5" in it["avisos"][0]
+
+
+# ------------------------------------------------------------------ peça x estoque
+ESTOQUE = [
+    {"id": "e1", "nome": "Óleo 5W30 Sintético 1L", "custo": 30, "venda": 55, "quantidade": 10},
+    {"id": "e2", "nome": "Óleo 5W40 Sintético 1L", "custo": 32, "venda": 58, "quantidade": 10},
+    {"id": "e3", "nome": "Filtro de óleo Fram", "custo": 20, "venda": 40, "quantidade": 1},
+    {"id": "e4", "nome": "Filtro de óleo Tecfil", "custo": 18, "venda": 38, "quantidade": 5},
+]
+
+
+@pytest.mark.cenario("BOT2-3", "Peça no estoque: exatamente 1 candidata com saldo vincula; 0 ou 2+ vira avulso")
+def test_vinculo_estoque():
+    um = precos.montar_item({"descricao": "óleo 5w30", "tipo": "PECA", "quantidade": 4, "valor_custo": None, "valor_venda": None}, ESTOQUE, 40)
+    assert um["estoque_id"] == "e1" and um["venda_unitario"] == 55 and um["custo_unitario"] == 30 and not um["a_definir"]
+    varias = precos.montar_item({"descricao": "filtro de óleo", "tipo": "PECA", "quantidade": 1, "valor_custo": None, "valor_venda": 45}, ESTOQUE, 40)
+    assert varias["estoque_id"] is None and varias["venda_unitario"] == 45 and varias["avisos"]
+    nenhuma = precos.montar_item({"descricao": "bieleta", "tipo": "PECA", "quantidade": 1, "valor_custo": None, "valor_venda": None}, ESTOQUE, 40)
+    assert nenhuma["estoque_id"] is None and nenhuma["a_definir"]
+
+
+@pytest.mark.cenario("BOT2-4", "Saldo insuficiente: fica avulso, sem baixa de estoque, com aviso, e o preço do cadastro não vale")
+def test_saldo_insuficiente_vira_avulso():
+    it = precos.montar_item({"descricao": "filtro fram", "tipo": "PECA", "quantidade": 3, "valor_custo": None, "valor_venda": None}, ESTOQUE, None)
+    assert it["estoque_id"] is None and it["a_definir"] and "saldo 1" in it["avisos"][0]
+
+
+@pytest.mark.cenario("BOT2-5", "Mecânico só vê o custo que ele mesmo ditou; dono vê o do cadastro")
+def test_custo_visivel():
+    do_estoque = precos.montar_item({"descricao": "óleo 5w30", "tipo": "PECA", "quantidade": 1, "valor_custo": None, "valor_venda": None}, ESTOQUE, 40)
+    assert "custo" not in precos.linha_item(do_estoque, ver_custo=False)
+    assert "custo R$ 30,00" in precos.linha_item(do_estoque, ver_custo=True)
+    ditado = precos.montar_item({"descricao": "bieleta", "tipo": "PECA", "quantidade": 1, "valor_custo": 50, "valor_venda": None}, [], 40)
+    assert "custo R$ 50,00" in precos.linha_item(ditado, ver_custo=False)
+
+
+# ------------------------------------------------------------------ RBAC de status
+@pytest.fixture
+def ctx(monkeypatch):
+    estados = []
+    monkeypatch.setattr(sessao, "definir_estado", lambda quem, estado, payload: estados.append((estado, payload)))
+    quem = {"usuario_id": "u1", "empresa_id": "e1", "nome": "Zé", "cargo": "MECANICO", "chave": "1199998888"}
+    c = fluxos.Ctx(quem=quem, chave="1199998888", sessao=None)
+    c.estados = estados
+    return c
+
+
+OS = {"id": "o1", "numero": 1239, "status": "EXECUCAO", "veiculos": {"placa": "ABC1D23", "modelo": "Civic", "cor": "Prata"}, "clientes": {"nome": "Marcos"}}
+
+
+@pytest.mark.cenario("BOT2-6", "Ninguém marca PAGO pelo bot: em execução oferece Finalizado, nos demais manda pro sistema")
+def test_pago_so_pelo_sistema(ctx):
+    r = fluxos._pedir_status(ctx, OS, "PAGO")
+    assert "Pagamento só pelo sistema" in r and "Finalizada" in r
+    assert ctx.estados == [("AGUARDANDO_CONFIRMACAO_STATUS", {"os_id": "o1", "novo_status": "FINALIZADO"})]
+    ctx.estados.clear()
+    r = fluxos._pedir_status(ctx, {**OS, "status": "FINALIZADO"}, "PAGO")
+    assert "só pelo sistema" in r and ctx.estados == []
+
+
+@pytest.mark.cenario("BOT2-7", "Recusar/reabrir orçamento e transição inválida não passam pelo bot")
+def test_status_bloqueados(ctx):
+    assert "só pelo sistema" in fluxos._pedir_status(ctx, {**OS, "status": "ORCAMENTO"}, "ORCAMENTO_RECUSADO")
+    assert "não pode ir para" in fluxos._pedir_status(ctx, {**OS, "status": "AGUARDANDO_PECA"}, "FINALIZADO")
+    assert ctx.estados == []
+
+
+@pytest.mark.cenario("BOT2-8", "Lançar item em OS finalizada, paga ou recusada é barrado antes de pedir confirmação")
+def test_lancar_em_os_fechada(ctx):
+    for st in ("FINALIZADO", "PAGO", "ORCAMENTO_RECUSADO"):
+        assert "ajuste pelo sistema" in fluxos._pedir_confirmacao_itens(ctx, {**OS, "status": st}, [])
+    assert ctx.estados == []
+
+
+# ------------------------------------------------------------------ respostas e confirmação
+def _com_estado(ctx, estado, payload=None):
+    ctx.sessao = {"estado": estado, "rascunho_payload": payload or {}}
+    return ctx
+
+
+@pytest.mark.cenario("BOT2-9", "Confirmação atômica: só a primeira resposta '1' executa; a repetida recebe 'nada pendente'")
+def test_confirmacao_atomica(ctx, monkeypatch):
+    fila = [{"os_id": "o1", "novo_status": "FINALIZADO"}, None]
+    monkeypatch.setattr(sessao, "reivindicar", lambda chave, estado: fila.pop(0))
+    feitos = []
+    monkeypatch.setattr(fluxos, "_confirmar_status", lambda c, p: feitos.append(p) or "feito")
+    _com_estado(ctx, "AGUARDANDO_CONFIRMACAO_STATUS")
+    assert fluxos.responder_estado(ctx, "1") == "feito"
+    assert fluxos.responder_estado(ctx, "1") == fluxos.RESP_NADA
+    assert len(feitos) == 1
+
+
+@pytest.mark.cenario("BOT2-10", "Interpretação das respostas: 'sim' confirma, outro número só repete a dica, texto livre é pedido novo")
+def test_parser_de_resposta(ctx, monkeypatch):
+    monkeypatch.setattr(sessao, "reivindicar", lambda chave, estado: {"x": 1})
+    monkeypatch.setattr(fluxos, "_criar_os", lambda c, p: "criada")
+    _com_estado(ctx, "AGUARDANDO_CONFIRMACAO_OS")
+    assert fluxos.responder_estado(ctx, "Sim") == "criada"
+    assert "Responda *1*" in fluxos.responder_estado(ctx, "7")
+    assert fluxos.responder_estado(ctx, "lança 4 óleo na 1239") is None
+
+
+@pytest.mark.cenario("BOT2-11", "Escolha de cliente: número da lista, 'N' = cliente novo, placa digitada; texto longo é pedido novo")
+def test_escolha_de_cliente(ctx, monkeypatch):
+    vistos = []
+    monkeypatch.setattr(fluxos, "_abrir_veiculo_por_id", lambda c, vid, relato, falado: vistos.append(vid) or "ok")
+    _com_estado(ctx, "AGUARDANDO_ESCOLHA_CLIENTE", {"opcoes": [{"veiculo_id": "v1"}, {"veiculo_id": "v2"}], "cliente_nome": "Joaozin"})
+    assert fluxos.responder_estado(ctx, "2") == "ok" and vistos == ["v2"]
+    assert fluxos.responder_estado(ctx, "9") is None  # fora da lista
+    assert "Qual a placa" in fluxos.responder_estado(ctx, "N")
+    assert ctx.estados[-1][0] == "AGUARDANDO_DADOS_ABERTURA"
+
+
+@pytest.mark.cenario("BOT2-12", "reivindicar: o UPDATE condicional entrega o rascunho uma única vez e respeita a expiração")
+def test_reivindicar_condicional(monkeypatch):
+    agora = datetime.now(timezone.utc)
+    linhas = [{"telefone": "t", "estado": "AGUARDANDO_CONFIRMACAO_ITENS", "rascunho_payload": {"a": 1}, "rascunho_expira_em": (agora + timedelta(minutes=5)).isoformat()}]
+
+    class Q:
+        def __init__(self):
+            self.f = []
+        def update(self, v):
+            self.v = v
+            return self
+        def eq(self, c, val):
+            self.f.append(lambda r: r[c] == val)
+            return self
+        def gt(self, c, val):
+            self.f.append(lambda r: r[c] > val)
+            return self
+        def execute(self):
+            alvo = [r for r in linhas if all(f(r) for f in self.f)]
+            for r in alvo:
+                r.update(self.v)
+            return SimpleNamespace(data=alvo)
+
+    monkeypatch.setattr(sessao, "supabase", SimpleNamespace(table=lambda _n: Q()))
+    assert sessao.reivindicar("t", "AGUARDANDO_CONFIRMACAO_ITENS") == {"a": 1}
+    assert sessao.reivindicar("t", "AGUARDANDO_CONFIRMACAO_ITENS") is None
+    linhas[0].update(estado="AGUARDANDO_CONFIRMACAO_ITENS", rascunho_expira_em=(agora - timedelta(minutes=1)).isoformat())
+    assert sessao.reivindicar("t", "AGUARDANDO_CONFIRMACAO_ITENS") is None
+
+
+# ------------------------------------------------------------------ Gemini, portões e limites
+def _evento(tipo="texto", texto="lança 4 óleo na 1239"):
+    return EventoRequest(wamid="w1", telefone="5511999998888", tipo=tipo, texto=texto, midia_base64="AAAA" if tipo != "texto" else None, midia_mimetype="audio/ogg")
+
+
+@pytest.fixture
+def servico(monkeypatch):
+    quem = {"usuario_id": "u1", "empresa_id": "e1", "nome": "Zé", "cargo": "MECANICO", "chave": "1199998888",
+            "recursos": {"bot_whatsapp": True}, "plano_nome": "Básico"}
+    monkeypatch.setattr(gemini, "chamadas_hoje", lambda _e: 0)
+    monkeypatch.setattr(fluxos, "resumo_foco", lambda _c: None)
+    chamadas = []
+    monkeypatch.setattr(gemini, "extrair_comando", lambda *a, **k: chamadas.append(a) or _extr(intencao="outro", eh_demanda_os=False))
+    service._avisou_limite.clear()
+    return SimpleNamespace(ctx=fluxos.Ctx(quem=quem, chave=quem["chave"], sessao=None), chamadas=chamadas, quem=quem)
+
+
+@pytest.mark.cenario("BOT2-13", "Áudio sem ia_audio recebe o aviso do plano e não chama o Gemini; foto com ia_audio ainda não existe")
+def test_portao_ia_audio(servico):
+    r = service._entender(servico.ctx, _evento("audio"))
+    assert "plano Básico" in r and "lança 4 óleo 5W30" in r and servico.chamadas == []
+    servico.quem["recursos"]["ia_audio"] = True
+    assert service._entender(servico.ctx, _evento("imagem")) == service.RESP_FOTO and servico.chamadas == []
+
+
+@pytest.mark.cenario("BOT2-14", "Teto diário de IA: responde o limite, não chama o Gemini e avisa por e-mail só na primeira vez do dia")
+def test_teto_diario(servico, monkeypatch):
+    monkeypatch.setenv("BOT_LIMITE_IA_DIA", "300")
+    monkeypatch.setattr(gemini, "chamadas_hoje", lambda _e: 300)
+    emails = []
+    monkeypatch.setattr("services.notificacoes.enviar_alerta_bot", lambda **kw: emails.append(kw) or True)
+    assert service._entender(servico.ctx, _evento()) == service.RESP_IA_LIMITE
+    assert service._entender(servico.ctx, _evento()) == service.RESP_IA_LIMITE
+    assert servico.chamadas == [] and len(emails) == 1 and emails[0]["tipo"] == "limite_ia_dia"
+
+
+@pytest.mark.cenario("BOT2-15", "Gemini fora do ar vira pedido para mandar de novo; 'não é OS' devolve None (cai na ajuda)")
+def test_gemini_indisponivel_e_fora_do_escopo(servico, monkeypatch):
+    assert service._entender(servico.ctx, _evento()) is None
+
+    def cai(*a, **k):
+        raise gemini.GeminiIndisponivel("timeout")
+    monkeypatch.setattr(gemini, "extrair_comando", cai)
+    assert service._entender(servico.ctx, _evento()) == fluxos.RESP_ERRO
+
+
+@pytest.mark.cenario("BOT2-16", "Resposta incompleta do Gemini é completada (sem derrubar a mensagem) e o schema enviado não tem 'default'")
+def test_extracao_tolerante():
+    e = _extr(intencao="lancar_itens", itens=[{"descricao": "óleo", "tipo": "PECA"}])
+    assert e.itens[0].quantidade == 1 and e.os_referencia.numero is None and e.novo_status is None
+    assert "default" not in str(gemini.ExtracaoComando.model_json_schema().get("properties", {}).get("itens"))
+    assert fluxos.executar.__doc__ and fluxos.executar(None, _extr(eh_demanda_os=False, intencao="outro")) is None
+
+
+@pytest.mark.cenario("BOT2-17", "Confirmar um rascunho expirado responde 'expirou' e não executa nada")
+def test_rascunho_expirado_avisa(servico, monkeypatch):
+    vencido = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    servico.ctx.sessao = {"estado": "AGUARDANDO_CONFIRMACAO_ITENS", "rascunho_payload": {}, "rascunho_expira_em": vencido}
+    monkeypatch.setattr(sessao, "limpar", lambda chave: None)
+    assert service._estado(servico.ctx, _evento(texto="1")) == fluxos.RESP_EXPIROU
+    assert service._estado(servico.ctx, _evento(texto="lança óleo")) is None

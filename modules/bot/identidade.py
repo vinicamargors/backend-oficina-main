@@ -72,4 +72,5 @@ def identificar(telefone: Any) -> Optional[dict]:
         "cargo": usuario.get("cargo"),
         "chave": chave,
         "recursos": recursos,
+        "plano_nome": (assinatura.get("_plano") or {}).get("nome") or "atual",
     }

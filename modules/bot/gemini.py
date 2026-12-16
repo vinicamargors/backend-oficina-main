@@ -1,0 +1,134 @@
+"""Gemini para o bot: texto livre e áudio viram um comando estruturado. Cada chamada fica em bot_consumo_ia."""
+import json
+import logging
+import os
+import time
+from typing import Literal, Optional
+
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, Field
+
+from core import tempo
+from core.database import supabase
+
+_log = logging.getLogger("mecanify.bot")
+MODELO = "gemini-3.1-flash-lite"
+TIMEOUT_MS = 25_000  # o Node desiste em 30 s
+
+
+class GeminiIndisponivel(Exception):
+    """Sem chave, timeout, resposta que não é JSON do schema: o bot pede para mandar de novo."""
+
+
+# Sem valores padrão nos modelos: o schema enviado ao Gemini fica sem `default` (a API pode recusar). Campo "não dito" = null.
+# O que o modelo omitir é completado em _completar(), então uma chave faltando não derruba a mensagem.
+class OsRef(BaseModel):
+    numero: Optional[int] = Field(..., description="Número da OS citado (ex.: 1239 para '#01239').")
+    placa: Optional[str] = Field(..., description="Placa citada, 7 caracteres maiúsculos.")
+    termo_cliente: Optional[str] = Field(..., description="Nome do cliente ou apelido do carro, se citou a OS assim.")
+
+
+class DadosAbertura(BaseModel):
+    placa: Optional[str] = Field(...)
+    cliente_nome: Optional[str] = Field(..., description="Só o nome da pessoa.")
+    contexto_cliente: Optional[str] = Field(..., description="Complemento que ajuda a achar o cliente (ex.: 'do mercadinho').")
+    cliente_telefone: Optional[str] = Field(...)
+    relato_problema: Optional[str] = Field(...)
+
+
+class ItemExtraido(BaseModel):
+    descricao: str
+    tipo: Literal["PECA", "MAO_OBRA", "TERCEIRIZADO"]
+    quantidade: float = Field(..., description="1 se não foi dita.")
+    valor_custo: Optional[float] = Field(..., description="Só se o mecânico disse 'custo' ou 'paguei'.")
+    valor_venda: Optional[float] = Field(..., description="Preço dito sem 'custo' = venda ao cliente.")
+
+
+class ExtracaoComando(BaseModel):
+    eh_demanda_os: bool
+    intencao: Literal["abrir_os", "lancar_itens", "alterar_status", "consultar_os", "trocar_os_foco", "outro"]
+    os_referencia: OsRef
+    dados_abertura: DadosAbertura
+    itens: list[ItemExtraido]
+    novo_status: Optional[Literal["ORCAMENTO", "AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO", "PAGO", "ORCAMENTO_RECUSADO"]] = Field(...)
+    quer_lista: bool = Field(..., description="True se pediu a lista de carros/OS ('quais carros estão comigo').")
+
+
+def _completar(d: dict) -> dict:
+    d.setdefault("eh_demanda_os", False)
+    d.setdefault("intencao", "outro")
+    for chave, campos in (("os_referencia", OsRef), ("dados_abertura", DadosAbertura)):
+        bloco = d.get(chave) if isinstance(d.get(chave), dict) else {}
+        d[chave] = {c: bloco.get(c) for c in campos.model_fields}
+    d["itens"] = [{"quantidade": 1, "valor_custo": None, "valor_venda": None, **i} for i in (d.get("itens") or []) if isinstance(i, dict)]
+    d.setdefault("novo_status", None)
+    d.setdefault("quer_lista", False)
+    return d
+
+
+PROMPT = """Você lê mensagens de mecânicos e atendentes de uma oficina mecânica brasileira e devolve um comando estruturado.
+Regras:
+- Se for dúvida sobre o sistema, reclamação de bug, boleto/plano, conversa pessoal ou qualquer coisa que não seja trabalho de OS: eh_demanda_os=false e intencao="outro".
+- NUNCA invente placa, preço, quantidade ou nome que não foram ditos. Campo não dito = null.
+- Placa: 7 caracteres alfanuméricos maiúsculos, sem hífen (Mercosul ou antiga).
+- Número de OS: '#01239', 'a 1239', 'zero um dois três nove' = 1239.
+- abrir_os: pediu para abrir/criar OS (placa e/ou cliente, relato do problema).
+- lancar_itens: peças, mão de obra ou serviço terceirizado. Mão de obra: descricao ligada ao serviço ('Mão de obra - troca de filtro'). Guarde números técnicos ('óleo 5W30').
+- Preço: valor dito sem a palavra custo = valor_venda. 'custo 50' / 'paguei 50' = valor_custo. Os dois ditos = os dois. Mão de obra só tem valor_venda.
+- alterar_status: novo_status entre ORCAMENTO, AGUARDANDO_PECA, EXECUCAO, FINALIZADO, PAGO. ('começou' = EXECUCAO, 'terminou/pronto' = FINALIZADO, 'paga' = PAGO).
+- consultar_os: quer ver uma OS (preencha os_referencia) ou a lista de carros (quer_lista=true).
+- trocar_os_foco: 'agora tô mexendo na 01242', 'muda pro Civic do Marcos'.
+- Só preencha os_referencia se a pessoa citou a OS/placa/cliente; senão deixe vazio (o sistema usa a OS em foco)."""
+
+
+def _cliente() -> "genai.Client":
+    chave = os.getenv("GEMINI_API_KEY")
+    if not chave:
+        raise GeminiIndisponivel("GEMINI_API_KEY não configurada")
+    return genai.Client(api_key=chave, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
+
+
+def chamadas_hoje(empresa_id: str) -> int:
+    desde = tempo.agora_br().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    res = supabase.table("bot_consumo_ia").select("id", count="exact").eq("empresa_id", empresa_id).gte("created_at", desde).execute()
+    return res.count or 0
+
+
+def _registrar(quem: dict, tipo: str, intencao: Optional[str], uso, ms: int, sucesso: bool) -> None:
+    try:
+        supabase.table("bot_consumo_ia").insert({
+            "empresa_id": str(quem["empresa_id"]), "usuario_id": str(quem["usuario_id"]), "tipo_entrada": tipo,
+            "intencao_detectada": intencao, "tokens_entrada": getattr(uso, "prompt_token_count", 0) or 0,
+            "tokens_saida": getattr(uso, "candidates_token_count", 0) or 0, "latencia_ms": ms, "sucesso": sucesso,
+        }).execute()
+    except Exception as exc:  # contar consumo nunca derruba a resposta
+        _log.warning("bot: falha ao registrar consumo de IA: %r", exc)
+
+
+def extrair_comando(quem: dict, tipo: str, texto: Optional[str], audio: Optional[bytes], mimetype: Optional[str],
+                    os_foco_resumo: Optional[str]) -> ExtracaoComando:
+    """Uma chamada por mensagem. Entrada: a mensagem + a OS em foco (nada de histórico)."""
+    partes = [f"OS em foco: {os_foco_resumo or 'nenhuma'}"]
+    if texto:
+        partes.append(f"Mensagem: {texto}")
+    if audio:
+        partes.append(types.Part.from_bytes(data=audio, mime_type=(mimetype or "audio/ogg").split(";")[0].strip()))
+    inicio = time.monotonic()
+    uso, resultado = None, None
+    try:
+        resp = _cliente().models.generate_content(
+            model=MODELO, contents=partes,
+            config=types.GenerateContentConfig(system_instruction=PROMPT, response_mime_type="application/json",
+                                               response_schema=ExtracaoComando, temperature=0),
+        )
+        uso = getattr(resp, "usage_metadata", None)
+        resultado = ExtracaoComando.model_validate(_completar(json.loads(resp.text)))
+        return resultado
+    except GeminiIndisponivel:
+        raise
+    except Exception as exc:
+        _log.warning("bot: Gemini falhou: %r", exc)
+        raise GeminiIndisponivel(str(exc)) from exc
+    finally:
+        _registrar(quem, tipo, resultado.intencao if resultado else None, uso, int((time.monotonic() - inicio) * 1000), resultado is not None)

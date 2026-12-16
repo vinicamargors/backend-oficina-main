@@ -11,12 +11,12 @@ import pytest
 from pydantic import ValidationError
 
 from core import tempo
-from modules.bot import camada0, service
+from modules.bot import camada0, fluxos, gemini, service, sessao
 from modules.bot.identidade import chave_telefone
 from modules.bot.schemas import AlertaRequest, EventoRequest
 
 QUEM = {"usuario_id": "u1", "empresa_id": "e1", "nome": "Zé da Silva", "cargo": "MECANICO", "chave": "1199998888",
-        "recursos": {"bot_whatsapp": True}}
+        "recursos": {"bot_whatsapp": True, "ia_audio": True}, "plano_nome": "PRO"}
 
 
 def _hora(h):
@@ -34,6 +34,10 @@ class _Q:
 
     def eq(self, col, val):
         self.filtros.append(lambda r: r.get(col) == val)
+        return self
+
+    def gt(self, col, val):
+        self.filtros.append(lambda r: (r.get(col) or "") > val)
         return self
 
     def gte(self, col, val):
@@ -69,7 +73,14 @@ class _Q:
 @pytest.fixture
 def bot(monkeypatch):
     db = {"bot_mensagens_processadas": [], "bot_sessoes": []}
-    monkeypatch.setattr(service, "supabase", SimpleNamespace(table=lambda nome: _Q(db, nome)))
+    falso = SimpleNamespace(table=lambda nome: _Q(db, nome))
+    monkeypatch.setattr(service, "supabase", falso)
+    monkeypatch.setattr(sessao, "supabase", falso)
+    # Fase 1 não testa a IA: o Gemini responde "não é demanda de OS" e o resto cai na ajuda
+    nao_os = gemini.ExtracaoComando.model_validate(gemini._completar({"eh_demanda_os": False, "intencao": "outro"}))
+    monkeypatch.setattr(gemini, "extrair_comando", lambda *a, **k: nao_os)
+    monkeypatch.setattr(gemini, "chamadas_hoje", lambda _e: 0)
+    monkeypatch.setattr(fluxos, "resumo_foco", lambda _c: None)
     monkeypatch.setattr(service.identidade, "identificar", lambda _tel: QUEM)
     monkeypatch.setattr(service, "tempo", SimpleNamespace(agora_br=lambda: _hora(15)))
     monkeypatch.delenv("BOT_WHATSAPP_SUPORTE", raising=False)
