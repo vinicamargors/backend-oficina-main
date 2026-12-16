@@ -434,3 +434,21 @@ def test_sem_juros_x_com_juros(monkeypatch):
     campos = {"status": "PAGO", "forma_pagamento": "Cartão de Crédito", "parcelas": 12}
     os_svc._aplicar_taxa_cartao(campos, {"total_geral": 4000, "lucro_estimado": 1000}, "e1")
     assert campos["taxa_paga_pelo_cliente"] and campos["lucro_estimado"] == 1000
+
+
+
+@pytest.mark.cenario("BOT2-22", "'Manda o orçamento pro cliente' devolve link wa.me pro celular do cliente com itens e total (não muda etapa)")
+def test_link_orcamento(ctx, monkeypatch):
+    dados = {"ordens_servico": [{"descricao_problema": "barulho", "clientes": {"nome": "Marcos", "telefone": "(11) 98888-7777"}}],
+             "os_itens": [{"nome_item": "Óleo 5W30", "quantidade": 4, "venda_unitario": 45}],
+             "empresas": [{"nome_fantasia": "Oficina X"}], "configuracoes_empresa": [{"chave_pix": ""}]}
+    def tabela(n):
+        q = SimpleNamespace()
+        q.select = q.eq = lambda *a, **k: q
+        q.execute = lambda: SimpleNamespace(data=dados[n])
+        return q
+    monkeypatch.setattr(fluxos, "supabase", SimpleNamespace(table=tabela))
+    r = fluxos._link_orcamento(ctx, {**OS, "total_geral": 180})
+    from urllib.parse import unquote
+    assert "https://wa.me/5511988887777?text=" in r
+    assert "4x Óleo 5W30: *R$ 180,00*" in unquote(r) and "Olá, *Marcos*" in unquote(r) and "Chave PIX" not in unquote(r)
