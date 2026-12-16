@@ -311,3 +311,10 @@ def test_rota_admin_exige_master():
     from fastapi.testclient import TestClient
     from main import app
     assert TestClient(app).get("/api/v1/admin/bot").status_code in (401, 403)
+
+
+@pytest.mark.cenario("BOT2-18", "O cliente do Gemini é reaproveitado (um Client solto é coletado e fecha a conexão no meio da chamada)")
+def test_cliente_gemini_reaproveitado(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-teste")
+    gemini._clientes.clear()
+    assert gemini._cliente() is gemini._cliente()

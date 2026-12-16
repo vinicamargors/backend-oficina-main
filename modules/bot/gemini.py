@@ -82,11 +82,17 @@ Regras:
 - Só preencha os_referencia se a pessoa citou a OS/placa/cliente; senão deixe vazio (o sistema usa a OS em foco)."""
 
 
+_clientes: dict[str, "genai.Client"] = {}
+
+
 def _cliente() -> "genai.Client":
+    """Um cliente por chave, reaproveitado: um Client sem referência é coletado e fecha a conexão no meio da chamada."""
     chave = os.getenv("GEMINI_API_KEY")
     if not chave:
         raise GeminiIndisponivel("GEMINI_API_KEY não configurada")
-    return genai.Client(api_key=chave, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
+    if chave not in _clientes:
+        _clientes[chave] = genai.Client(api_key=chave, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
+    return _clientes[chave]
 
 
 def chamadas_hoje(empresa_id: str) -> int:
