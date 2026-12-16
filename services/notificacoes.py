@@ -111,6 +111,7 @@ def _enviar_email_fundador(destino: str, remetente: str, assunto: str, corpo: st
 _ALERTAS_BOT = {
     "logged_out": "O WhatsApp derrubou a sessão do bot (logged out). O bot está parado até parear de novo: "
                   "veja deploy/RUNBOOK.md, seção Bot WhatsApp.",
+    "limite_ia_dia": "Uma oficina atingiu o limite diário de chamadas de IA do bot (BOT_LIMITE_IA_DIA). Veja bot_consumo_ia.",
     "reconectando_ha_10min": "O bot não consegue reconectar ao WhatsApp há mais de 10 minutos. Veja os logs do container whatsapp-bot.",
 }
 

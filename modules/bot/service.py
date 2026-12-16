@@ -1,4 +1,5 @@
-"""Entrada única do bot de WhatsApp (Fase 1: Camada 0). Quem decide o que é OS é a Fase 2 (Gemini)."""
+"""Entrada única do bot de WhatsApp: Camada 0 (sem IA) → estado pendente → Gemini → fluxos de OS."""
+import base64
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -7,7 +8,7 @@ from typing import Optional
 from core import tempo
 from core.database import supabase
 
-from . import camada0, identidade
+from . import camada0, fluxos, gemini, identidade, sessao
 from .schemas import AlertaRequest, EventoRequest
 
 IGNORAR = {"acao": "ignorar", "texto": None}
@@ -25,10 +26,6 @@ def _agora() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _parse(ts: Optional[str]) -> Optional[datetime]:
-    return datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else None
-
-
 def _registrar_mensagem(wamid: str, chave: str) -> bool:
     """False se o wamid já foi visto (o Baileys pode reentregar): INSERT ... ON CONFLICT DO NOTHING."""
     novo = supabase.table("bot_mensagens_processadas").upsert(
@@ -44,44 +41,88 @@ def _estourou_teto_por_minuto(chave: str) -> bool:
     return (res.count or 0) > limite  # a mensagem atual já está contada
 
 
-def _sessao(chave: str) -> Optional[dict]:
-    rows = supabase.table("bot_sessoes").select("estado, rascunho_expira_em, ultima_ajuda_em").eq("telefone", chave).execute().data
-    return rows[0] if rows else None
+RESP_IA_LIMITE = "Limite diário do assistente atingido, volta amanhã ou fala com o suporte."
+RESP_FOTO = "Foto de nota ainda não está disponível por aqui. Manda em texto ou áudio: 'lança 4 óleo 5W30 na 1239'."
+# shortcut: o aviso de "limite do dia" por e-mail vive na memória do worker (pode repetir após restart); mover para o banco se incomodar.
+_avisou_limite: set[tuple] = set()
 
 
-def _limpar_estado(chave: str) -> None:
-    supabase.table("bot_sessoes").update({"estado": "OCIOSO", "rascunho_payload": {}, "rascunho_expira_em": None, "updated_at": _agora().isoformat()}).eq("telefone", chave).execute()
-
-
-def _resolver_estado(chave: str, sessao: Optional[dict], texto: str) -> Optional[str]:
-    """Confirmação pendente e ainda válida: o estado vem antes de qualquer conversa. Expirada: descarta em silêncio."""
-    if not sessao or sessao["estado"] == "OCIOSO":
-        return None
-    expira = _parse(sessao.get("rascunho_expira_em"))
-    if not expira or expira <= _agora():
-        _limpar_estado(chave)
-        return None
-    resposta = camada0.resposta_estado_pendente(texto)
-    if resposta == camada0.RESP_CANCELADO:
-        _limpar_estado(chave)
-    return resposta
-
-
-def _ajuda(quem: dict, sessao: Optional[dict]) -> Optional[str]:
+def _ajuda(quem: dict, s: Optional[dict]) -> Optional[str]:
     """Ajuda genérica, no máximo 1x a cada 30 min por telefone; fora disso, silêncio."""
-    ultima = _parse((sessao or {}).get("ultima_ajuda_em"))
-    if ultima and _agora() - ultima < INTERVALO_AJUDA:
+    ultima = sessao.parse((s or {}).get("ultima_ajuda_em"))
+    if ultima and sessao.agora() - ultima < INTERVALO_AJUDA:
         return None
     supabase.table("bot_sessoes").upsert(
-        {"telefone": quem["chave"], "empresa_id": quem["empresa_id"], "usuario_id": quem["usuario_id"], "ultima_ajuda_em": _agora().isoformat()},
+        {"telefone": quem["chave"], "empresa_id": quem["empresa_id"], "usuario_id": quem["usuario_id"], "ultima_ajuda_em": sessao.agora().isoformat()},
         on_conflict="telefone",
     ).execute()
     suporte = "".join(c for c in os.getenv("BOT_WHATSAPP_SUPORTE", "") if c.isdigit())
     return camada0.RESP_AJUDA + (f" Dúvidas do sistema: fale com o suporte {suporte}." if suporte else "")
 
 
+def _estado(ctx: fluxos.Ctx, req: EventoRequest) -> Optional[str]:
+    """Confirmação pendente e ainda válida: o estado vem antes de qualquer conversa. Expirada: descarta em silêncio."""
+    s = ctx.sessao
+    if not s or s["estado"] == "OCIOSO":
+        return None
+    if not sessao.pendente_valido(s):
+        sessao.limpar(ctx.chave)
+        # quem confirma depois dos 30 min precisa saber que nada foi feito
+        return fluxos.RESP_EXPIROU if req.tipo == "texto" and camada0.tokens(req.texto or "") in (["1"], ["sim"]) else None
+    if req.tipo != "texto":
+        return None  # áudio é pedido novo; o rascunho segue valendo até expirar
+    texto = req.texto or ""
+    resposta = camada0.resposta_estado_pendente(texto)
+    if resposta == camada0.RESP_CANCELADO:
+        sessao.limpar(ctx.chave)
+        return resposta
+    if resposta is None:
+        resposta = fluxos.responder_estado(ctx, texto)
+        if resposta is None:  # não respondeu à pergunta: é um pedido novo e o rascunho antigo cai
+            sessao.limpar(ctx.chave)
+    return resposta
+
+
+def _limite_ia(quem: dict) -> Optional[str]:
+    if gemini.chamadas_hoje(str(quem["empresa_id"])) < int(os.getenv("BOT_LIMITE_IA_DIA", "300")):
+        return None
+    marca = (str(quem["empresa_id"]), tempo.agora_br().date())
+    if marca not in _avisou_limite:
+        _avisou_limite.add(marca)
+        from services.notificacoes import enviar_alerta_bot
+        enviar_alerta_bot(tipo="limite_ia_dia", detalhe=f"empresa {quem['empresa_id']}")
+    return RESP_IA_LIMITE
+
+
+def _entender(ctx: fluxos.Ctx, req: EventoRequest) -> Optional[str]:
+    """Gemini + execução. None = não é trabalho de OS (o chamador manda a ajuda)."""
+    quem = ctx.quem
+    if req.tipo != "texto" and not (quem.get("recursos") or {}).get("ia_audio"):
+        return f"Áudio e foto de nota estão no plano {quem.get('plano_nome', 'superior')}. Por aqui, manda em texto: 'lança 4 óleo 5W30 na 1239'."
+    if req.tipo == "imagem":
+        return RESP_FOTO
+    audio = None
+    if req.tipo == "audio":
+        try:
+            audio = base64.b64decode(req.midia_base64 or "", validate=True)
+        except Exception:
+            audio = None
+        if not audio:
+            return None
+    elif not (req.texto or "").strip():
+        return None
+    if (limite := _limite_ia(quem)):
+        return limite
+    try:
+        extr = gemini.extrair_comando({"empresa_id": quem["empresa_id"], "usuario_id": quem["usuario_id"]}, req.tipo,
+                                      req.texto, audio, req.midia_mimetype, fluxos.resumo_foco(ctx))
+    except gemini.GeminiIndisponivel:
+        return fluxos.RESP_ERRO
+    return fluxos.executar(ctx, extr)
+
+
 def processar_evento(req: EventoRequest) -> dict:
-    """{acao: 'ignorar' | 'responder', texto}. Ordem: identifica → dedup → teto/min → estado pendente → saudação → ajuda."""
+    """{acao: 'ignorar' | 'responder', texto}. Ordem: identifica → dedup → teto/min → estado pendente → saudação → Gemini → ajuda."""
     quem = identidade.identificar(req.telefone)
     if not quem:  # lead, número desconhecido, plano sem bot: silêncio e nada gravado
         return IGNORAR
@@ -89,13 +130,15 @@ def processar_evento(req: EventoRequest) -> dict:
     if not _registrar_mensagem(req.wamid, chave) or _estourou_teto_por_minuto(chave):
         return IGNORAR
 
-    texto = req.texto or ""
-    sessao = _sessao(chave)
-    resposta = _resolver_estado(chave, sessao, texto)
+    ctx = fluxos.Ctx(quem=quem, chave=chave, sessao=sessao.ler(chave))
+    resposta = _estado(ctx, req)
     if resposta is None and req.tipo == "texto":
-        resposta = camada0.resposta_social(texto, quem["nome"], tempo.agora_br())
+        resposta = camada0.resposta_social(req.texto or "", quem["nome"], tempo.agora_br())
     if resposta is None:
-        resposta = _ajuda(quem, sessao)  # Fase 2: aqui entra o Gemini; a ajuda passa a ser só para eh_demanda_os=false
+        ctx.sessao = sessao.ler(chave)  # o estado pode ter sido limpo acima
+        resposta = _entender(ctx, req)
+    if resposta is None:
+        resposta = _ajuda(quem, ctx.sessao)
 
     acao = "responder" if resposta else "ignorar"
     supabase.table("bot_mensagens_processadas").update({"acao_tomada": acao}).eq("wamid", req.wamid).execute()
