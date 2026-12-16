@@ -47,12 +47,13 @@ class ItemExtraido(BaseModel):
 
 class ExtracaoComando(BaseModel):
     eh_demanda_os: bool
-    intencao: Literal["abrir_os", "lancar_itens", "alterar_status", "consultar_os", "trocar_os_foco", "outro"]
+    intencao: Literal["abrir_os", "lancar_itens", "alterar_status", "consultar_os", "trocar_os_foco", "sair_foco", "outro"]
     os_referencia: OsRef
     dados_abertura: DadosAbertura
     itens: list[ItemExtraido]
     novo_status: Optional[Literal["ORCAMENTO", "AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO", "PAGO", "ORCAMENTO_RECUSADO"]] = Field(...)
-    quer_lista: bool = Field(..., description="True se pediu a lista de carros/OS ('quais carros estão comigo').")
+    quer_lista: bool = Field(..., description="True se pediu a lista de carros/OS ('quais carros estão comigo', 'OS abertas', 'outra OS').")
+    refere_os_em_foco: bool = Field(..., description="True só se a mensagem fala da OS em foco sem citá-la ('essa OS', 'como tá ela', 'o que já lancei').")
 
 
 def _completar(d: dict) -> dict:
@@ -64,6 +65,7 @@ def _completar(d: dict) -> dict:
     d["itens"] = [{"quantidade": 1, "valor_custo": None, "valor_venda": None, **i} for i in (d.get("itens") or []) if isinstance(i, dict)]
     d.setdefault("novo_status", None)
     d.setdefault("quer_lista", False)
+    d.setdefault("refere_os_em_foco", False)
     return d
 
 
@@ -77,8 +79,9 @@ Regras:
 - lancar_itens: peças, mão de obra ou serviço terceirizado. Mão de obra: descricao ligada ao serviço ('Mão de obra - troca de filtro'). Guarde números técnicos ('óleo 5W30').
 - Preço: valor dito sem a palavra custo = valor_venda. 'custo 50' / 'paguei 50' = valor_custo. Os dois ditos = os dois. Mão de obra só tem valor_venda.
 - alterar_status: novo_status entre ORCAMENTO, AGUARDANDO_PECA, EXECUCAO, FINALIZADO, PAGO. ('começou' = EXECUCAO, 'terminou/pronto' = FINALIZADO, 'paga' = PAGO).
-- consultar_os: quer ver uma OS (preencha os_referencia) ou a lista de carros (quer_lista=true).
-- trocar_os_foco: 'agora tô mexendo na 01242', 'muda pro Civic do Marcos'.
+- consultar_os: quer ver uma OS (preencha os_referencia, ou refere_os_em_foco=true se for 'essa/ela') ou a lista de OS/carros/clientes ('OS abertas', 'outra ordem', 'consultar clientes': quer_lista=true).
+- trocar_os_foco: 'agora tô mexendo na 01242', 'muda pro Civic do Marcos'. Sem citar qual ('trocar de OS'): os_referencia vazio.
+- sair_foco: 'sai dessa OS', 'não estou mais nessa', 'terminei com esse carro'.
 - Só preencha os_referencia se a pessoa citou a OS/placa/cliente; senão deixe vazio (o sistema usa a OS em foco)."""
 
 

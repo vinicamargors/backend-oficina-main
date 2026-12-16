@@ -132,6 +132,8 @@ def processar_evento(req: EventoRequest) -> dict:
 
     ctx = fluxos.Ctx(quem=quem, chave=chave, sessao=sessao.ler(chave))
     resposta = _estado(ctx, req)
+    if resposta is None and req.tipo == "texto" and camada0.eh_sair(req.texto or ""):
+        resposta = fluxos.sair_do_foco(ctx)
     if resposta is None and req.tipo == "texto":
         resposta = camada0.resposta_social(req.texto or "", quem["nome"], tempo.agora_br())
     if resposta is None:

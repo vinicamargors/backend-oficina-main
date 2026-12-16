@@ -6,7 +6,8 @@ from datetime import datetime
 SAUDACOES = {"oi", "ola", "bom dia", "boa tarde", "boa noite", "eai", "e ai", "opa", "fala"}
 AGRADECIMENTOS = {"obrigado", "obrigada", "obg", "valeu", "vlw", "tmj", "blz", "beleza", "ok", "👍", "🙏"}
 _REFORCO = {"muito", "mto", "demais"}
-CANCELAR = {"0", "cancelar", "nao"}
+CANCELAR = {"0", "cancelar", "nao", "sair", "voltar", "menu"}
+SAIR = {"sair", "voltar", "menu", "inicio"}
 
 RESP_AGRADECIMENTO = "Não há de que, precisando é só chamar."
 RESP_CANCELADO = "Cancelado."
@@ -57,3 +58,9 @@ def resposta_estado_pendente(texto: str) -> str | None:
     if eh_agradecimento(p):
         return RESP_PENDENTE
     return None
+
+
+def eh_sair(texto: str) -> bool:
+    """'sair', 'voltar', 'menu' sozinhos (ou 'sair da os'): larga a OS em foco, sem IA."""
+    p = [x for x in tokens(texto) if x not in {"da", "do", "de", "a", "o", "os", "essa", "esta"}]
+    return bool(p) and p[0] in SAIR and len(p) <= 2
