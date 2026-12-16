@@ -318,3 +318,18 @@ def test_cliente_gemini_reaproveitado(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "chave-teste")
     gemini._clientes.clear()
     assert gemini._cliente() is gemini._cliente()
+
+
+@pytest.mark.cenario("BOT2-19", "Placa nova: pede nome, depois telefone com DDD; telefone inválido repete a pergunta; só então confirma")
+def test_cliente_novo_pede_nome_e_telefone(ctx, monkeypatch):
+    monkeypatch.setattr(fluxos, "_veiculo_por_placa", lambda c, p: None)
+    monkeypatch.setattr(fluxos, "_consultar_placa", lambda p: {"marca": "Honda", "modelo": "Civic", "cor": "", "ano": "2015"})
+    r = fluxos._abrir(ctx, fluxos._Dados(placa="ABC1D23"))
+    assert "nome do cliente" in r and ctx.estados[-1][1]["faltando"] == "nome"
+    _com_estado(ctx, "AGUARDANDO_DADOS_ABERTURA", ctx.estados[-1][1])
+    assert "telefone" in fluxos.responder_estado(ctx, "Marcos") and ctx.estados[-1][1]["faltando"] == "telefone"
+    _com_estado(ctx, "AGUARDANDO_DADOS_ABERTURA", ctx.estados[-1][1])
+    assert "Não entendi o telefone" in fluxos.responder_estado(ctx, "1234")
+    r = fluxos.responder_estado(ctx, "(11) 98765-4321")
+    assert "Placa nova" in r and ctx.estados[-1] == ("AGUARDANDO_CONFIRMACAO_OS", ctx.estados[-1][1])
+    assert ctx.estados[-1][1]["telefone"] == "11987654321" and ctx.estados[-1][1]["cliente_nome"] == "Marcos"
