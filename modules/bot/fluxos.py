@@ -210,9 +210,13 @@ def _montar_itens(ctx: Ctx, extraidos: list) -> list[dict]:
 def _lancar(ctx: Ctx, extr: ExtracaoComando) -> str:
     if not extr.itens:
         return f"{CAB}Não entendi quais itens lançar. Ex.: 'lança 4 óleo 5W30 e 180 de mão de obra na 1239'."
-    itens = _montar_itens(ctx, extr.itens)
+    return _propor_itens(ctx, _montar_itens(ctx, extr.itens), extr.os_referencia)
+
+
+def _propor_itens(ctx: Ctx, itens: list[dict], ref: OsRef) -> str:
+    """Itens já montados (voz, texto ou foto) → descobre a OS e pede a confirmação."""
     pend = {"acao": "itens", "itens": itens}
-    tipo, achado = _resolver_os(ctx, extr.os_referencia)
+    tipo, achado = _resolver_os(ctx, ref)
     if tipo == "nada":
         return CAB + achado
     if tipo == "lista":
@@ -241,6 +245,22 @@ def _confirmar_itens(ctx: Ctx, p: dict) -> str:
         return f"{CAB}⚠ Não consegui lançar na OS {_num(o)}: {exc.detail} Manda de novo."
     sessao.focar(ctx.quem, o["id"])
     return f"{CAB}✅ Lancei {len(itens)} {'item' if len(itens) == 1 else 'itens'} na *OS {_resumo(o)}*."
+
+
+def executar_nota(ctx: Ctx, nota) -> Optional[str]:
+    """Foto da nota → itens avulsos para confirmar. None = a foto não é nota (o chamador manda a ajuda)."""
+    if not nota.eh_nota_ou_lista_pecas:
+        return None
+    if not nota.itens:
+        return f"{CAB}Não consegui ler itens nessa foto. Tente de perto e com boa luz, ou mande em texto."
+    margem = _margem(ctx)
+    itens = [precos.montar_item_nota(i.model_dump(), margem) for i in nota.itens[:30]]
+    try:
+        resp = _propor_itens(ctx, itens, nota.os_referencia)
+    except HTTPException as exc:
+        return f"{CAB}⚠ {exc.detail}"
+    aviso = f"\n⚠ {nota.observacao_leitura}" if nota.observacao_leitura else ""
+    return resp + aviso
 
 
 # ---------------------------------------------------------------- status

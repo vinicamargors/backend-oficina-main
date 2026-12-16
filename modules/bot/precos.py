@@ -94,6 +94,21 @@ def montar_item(extraido: dict, estoque: list[dict], margem_pct: Optional[float]
             "a_definir": p["a_definir"], "custo_falado": p["custo_falado"], "avisos": avisos}
 
 
+def montar_item_nota(item: dict, margem_pct: Optional[float]) -> dict:
+    """Item vindo da foto: sempre avulso (sem baixa de estoque). Custo = valor da nota; venda = custo + margem, ou a definir.
+
+    O custo da nota nunca é mostrado ao mecânico (custo_falado=False).
+    """
+    qtd, arredondou = qtd_inteira(item.get("quantidade", 1))
+    custo = item.get("valor_unitario")
+    avisos = [f"a nota diz {qtd_falada(item['quantidade'])}, arredondei para {qtd}"] if arredondou else []
+    if custo is None:
+        avisos.append("não consegui ler o valor na nota")
+    venda = round(custo * (1 + float(margem_pct) / 100), 2) if custo is not None and margem_pct is not None else 0.0
+    return {"nome_item": item["descricao"][:200], "tipo": "PECA", "quantidade": qtd, "custo_unitario": custo, "venda_unitario": venda,
+            "estoque_id": None, "a_definir": venda == 0.0, "custo_falado": False, "avisos": avisos}
+
+
 def linha_item(it: dict, ver_custo: bool) -> str:
     preco = "preço a definir no balcão" if it["a_definir"] else brl(it["venda_unitario"]) + ("/un" if it["quantidade"] > 1 else "")
     if it.get("estoque_id"):

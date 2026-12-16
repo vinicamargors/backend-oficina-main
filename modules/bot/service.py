@@ -42,7 +42,6 @@ def _estourou_teto_por_minuto(chave: str) -> bool:
 
 
 RESP_IA_LIMITE = "Limite diário do assistente atingido, volta amanhã ou fala com o suporte."
-RESP_FOTO = "Foto de nota ainda não está disponível por aqui. Manda em texto ou áudio: 'lança 4 óleo 5W30 na 1239'."
 # shortcut: o aviso de "limite do dia" por e-mail vive na memória do worker (pode repetir após restart); mover para o banco se incomodar.
 _avisou_limite: set[tuple] = set()
 
@@ -99,12 +98,10 @@ def _entender(ctx: fluxos.Ctx, req: EventoRequest) -> Optional[str]:
     quem = ctx.quem
     if req.tipo != "texto" and not (quem.get("recursos") or {}).get("ia_audio"):
         return f"Áudio e foto de nota estão no plano {quem.get('plano_nome', 'superior')}. Por aqui, manda em texto: 'lança 4 óleo 5W30 na 1239'."
-    if req.tipo == "imagem":
-        return RESP_FOTO
     audio = None
-    if req.tipo == "audio":
+    if req.tipo != "texto":
         try:
-            audio = base64.b64decode(req.midia_base64 or "", validate=True)
+            audio = base64.b64decode(req.midia_base64 or "", validate=True)  # (nome histórico: vale para áudio e imagem)
         except Exception:
             audio = None
         if not audio:
@@ -113,9 +110,12 @@ def _entender(ctx: fluxos.Ctx, req: EventoRequest) -> Optional[str]:
         return None
     if (limite := _limite_ia(quem)):
         return limite
+    usuario = {"empresa_id": quem["empresa_id"], "usuario_id": quem["usuario_id"]}
     try:
-        extr = gemini.extrair_comando({"empresa_id": quem["empresa_id"], "usuario_id": quem["usuario_id"]}, req.tipo,
-                                      req.texto, audio, req.midia_mimetype, fluxos.resumo_foco(ctx))
+        if req.tipo == "imagem":
+            nota = gemini.extrair_nota(usuario, req.texto, audio, req.midia_mimetype, fluxos.resumo_foco(ctx))
+            return fluxos.executar_nota(ctx, nota)
+        extr = gemini.extrair_comando(usuario, req.tipo, req.texto, audio, req.midia_mimetype, fluxos.resumo_foco(ctx))
     except gemini.GeminiIndisponivel:
         return fluxos.RESP_ERRO
     return fluxos.executar(ctx, extr)
