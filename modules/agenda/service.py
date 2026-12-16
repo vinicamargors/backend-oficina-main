@@ -9,6 +9,7 @@ from core.database import supabase
 from core.security import garantir_da_empresa, limpar_telefone
 from core.tempo import FUSO_BR, agora_br
 from . import disponibilidade as disp
+from .feriados import feriados_da_empresa, sem_cidade
 from modules.clientes.schemas import ClienteCreate
 from modules.clientes.service import criar_novo_cliente
 from modules.os.historico import registrar_historico
@@ -30,6 +31,7 @@ _AVISOS_RESERVA = {"LOTADO", "BLOQUEADO"}  # avisos_encaixe foi feita para um sl
 _CONFIG_NULAVEL = {"slug_publico", "mensagem_confirmacao"}  # nas demais colunas, null explícito é ignorado
 _EVENTO_NULAVEL = {"telefone", "placa", "mecanico_id", "tipo_atendimento_id", "motivo"}  # status e dados da CHEGADA não
 _UNIQUE_VIOLATION = "23505"
+_MOTIVO_FERIADO = "Feriado: "  # marca a ABERTURA criada por "Trabalhar neste feriado"
 
 
 def _sem_nulos(campos: dict, nulaveis: set = frozenset()) -> dict:
@@ -177,7 +179,11 @@ def calendario(empresa_id: str, inicio: date, fim: date) -> dict:
          "status": o["status"], "data_abertura": o["data_abertura"]}
         for o in ordens if str(o["id"]) not in ja_agendadas
     ]
-    return {"eventos": eventos, "sem_agendamento": sem_agendamento, "folgas": folgas, "feriados": []}
+    abertos = {_dt(e["inicio"]).date() for e in eventos if _abertura_de_feriado(e)}
+    feriados = [{"data": d.isoformat(), "nome": nome, "aberto": d in abertos}
+                for d, nome in feriados_da_empresa(empresa_id, inicio, fim).items()]
+    return {"eventos": eventos, "sem_agendamento": sem_agendamento, "folgas": folgas,
+            "feriados": feriados, "sem_cidade": sem_cidade(empresa_id)}
 
 
 # ==========================================
@@ -188,7 +194,8 @@ def _conflito(empresa_id: str, tipo: str, inicio: datetime, fim: datetime, cfg: 
     dia = datetime.combine(inicio.date(), datetime.min.time(), tzinfo=FUSO_BR)
     eventos = _calculo(eventos_ativos([e for e in _eventos_no_periodo(empresa_id, dia, max(fim, dia + timedelta(days=1)))
                                        if str(e["id"]) != str(excluir_id)]))
-    avisos = disp.avisos_encaixe(inicio, fim, cfg, eventos, feriado=False)  # feriados chegam em fase posterior
+    dia_inicio = inicio.date()
+    avisos = disp.avisos_encaixe(inicio, fim, cfg, eventos, feriado=dia_inicio in feriados_da_empresa(empresa_id, dia_inicio, dia_inicio))
     if tipo == "RESERVA":
         avisos = [a for a in avisos if a in _AVISOS_RESERVA]
     if not avisos:
@@ -196,6 +203,8 @@ def _conflito(empresa_id: str, tipo: str, inicio: datetime, fim: datetime, cfg: 
     if "LOTADO" in avisos:
         n = disp.pico_ocupacao(inicio, fim, eventos)
         mensagem = f"Este horário já tem {n} {'carro' if n == 1 else 'carros'}. Agendar mesmo assim?"
+    elif avisos == ["FERIADO"]:
+        mensagem = "Este dia é feriado. Agendar mesmo assim?"
     else:
         mensagem = "Este horário está fora do funcionamento/bloqueado. Agendar mesmo assim?"
     raise HTTPException(status_code=409, detail={"avisos": avisos, "mensagem": mensagem})
@@ -272,6 +281,43 @@ def atualizar_evento(empresa_id: str, evento_id: str, dados: EventoUpdate) -> di
         campos["updated_at"] = agora_br().isoformat()
         supabase.table("agenda_eventos").update(campos).eq("id", evento_id).eq("empresa_id", empresa_id).execute()
     return _unico("agenda_eventos", empresa_id, evento_id, "Evento")
+
+
+# ==========================================
+# TRABALHAR NUM FERIADO
+# ==========================================
+def _abertura_de_feriado(e: dict) -> bool:
+    return e["tipo"] == "ABERTURA" and e["status"] != "CANCELADO" and (e.get("motivo") or "").startswith(_MOTIVO_FERIADO)
+
+
+def _aberturas_do_dia(empresa_id: str, dia: date) -> list[dict]:
+    ini = datetime.combine(dia, datetime.min.time(), tzinfo=FUSO_BR)
+    return [e for e in _eventos_no_periodo(empresa_id, ini, ini + timedelta(days=1)) if _abertura_de_feriado(e)]
+
+
+def abrir_feriado(empresa_id: str, usuario: dict, dia: date) -> dict:
+    """Cria a exceção (ABERTURA) com o horário da grade daquele dia da semana, almoço incluído. Repetir não duplica."""
+    nome = feriados_da_empresa(empresa_id, dia, dia).get(dia)
+    if not nome:
+        raise HTTPException(status_code=422, detail="Este dia não é feriado na cidade da oficina.")
+    janelas = disp.janelas_abertas(dia, obter_config(empresa_id)["grade_semanal"], [], feriado=False, trabalhar_feriados=True)
+    if not janelas:
+        raise HTTPException(status_code=422, detail="A oficina não funciona neste dia da semana. Ajuste o horário em Configurações › Agenda.")
+    if not _aberturas_do_dia(empresa_id, dia):
+        for ini, fim in janelas:
+            supabase.table("agenda_eventos").insert({
+                "empresa_id": empresa_id, "tipo": "ABERTURA", "status": "CONFIRMADO", "inicio": ini.isoformat(), "fim": fim.isoformat(),
+                "motivo": _MOTIVO_FERIADO + nome, "criado_por": str(usuario["id"]),
+            }).execute()
+    return {"data": dia.isoformat(), "nome": nome, "aberto": True}
+
+
+def fechar_feriado(empresa_id: str, dia: date) -> dict:
+    """"Fechar de novo": cancela as aberturas do feriado (o histórico fica)."""
+    for e in _aberturas_do_dia(empresa_id, dia):
+        supabase.table("agenda_eventos").update({"status": "CANCELADO", "updated_at": agora_br().isoformat()}) \
+            .eq("id", e["id"]).eq("empresa_id", empresa_id).execute()
+    return {"data": dia.isoformat(), "aberto": False}
 
 
 # ==========================================

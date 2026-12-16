@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from core import limite
 from main import app
-from modules.agenda import publico, service
+from modules.agenda import feriados, publico, service
 from tests.test_agenda_api import A, B, FakeDB, brt, cfg, evento
 
 AGORA = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc)  # seg 21/12, 10:00 em Brasília
@@ -30,7 +30,7 @@ def pub(monkeypatch):
         {"id": "t2", "empresa_id": B, "nome": "Do B", "duracao_min": 30, "ativo": True, "ordem": 0},
     ]
     db.tabelas["agenda_eventos"] = []
-    for m in (service, publico):
+    for m in (service, publico, feriados):
         monkeypatch.setattr(m, "supabase", db, raising=False)
     monkeypatch.setattr(publico, "agora_br", lambda: AGORA.astimezone(publico.FUSO_BR))
     db.client = TestClient(app)

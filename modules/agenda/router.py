@@ -46,6 +46,16 @@ def get_calendario(empresa_id: UUID, inicio: date, fim: date):
     return service.calendario(str(empresa_id), inicio, fim)
 
 
+@router.post("/{empresa_id}/feriados/{dia}/trabalhar")
+def post_trabalhar_feriado(empresa_id: UUID, dia: date, usuario: dict = _so_dono):
+    return service.abrir_feriado(str(empresa_id), usuario, dia)
+
+
+@router.delete("/{empresa_id}/feriados/{dia}/trabalhar", dependencies=[_so_dono])
+def delete_trabalhar_feriado(empresa_id: UUID, dia: date):
+    return service.fechar_feriado(str(empresa_id), dia)
+
+
 @router.post("/{empresa_id}/eventos")
 def post_evento(empresa_id: UUID, dados: schemas.EventoCreate, usuario: dict = Depends(validar_passaporte)):
     return service.criar_evento(str(empresa_id), usuario, dados)

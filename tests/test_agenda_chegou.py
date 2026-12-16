@@ -13,7 +13,7 @@ import modules.os.service as os_service
 import modules.veiculos.service as veiculos_service
 from core.tempo import FUSO_BR
 from main import app
-from modules.agenda import disponibilidade as disp, service
+from modules.agenda import disponibilidade as disp, feriados, service
 from postgrest.exceptions import APIError
 from tests.test_agenda_api import A, B, FakeDB, Query, _dt, brt, cfg, evento
 
@@ -47,7 +47,7 @@ def api(monkeypatch):
     db = DB()
     db.tabelas["agenda_configuracoes"] = [cfg(A), cfg(B)]
     db.tabelas["usuarios"] = [{"id": MEC, "empresa_id": A}]
-    for m in (service, security, clientes_service, os_service, os_historico, veiculos_service):
+    for m in (service, feriados, security, clientes_service, os_service, os_historico, veiculos_service):
         monkeypatch.setattr(m, "supabase", db)
     # segunda 21/12/2026 14:07: a grade fecha às 18:00
     monkeypatch.setattr(service, "agora_br", lambda: datetime(2026, 12, 21, 14, 7, tzinfo=FUSO_BR))
