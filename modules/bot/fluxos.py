@@ -13,7 +13,7 @@ import httpx
 from fastapi import HTTPException
 
 from core.consulta import todas
-from core.pagamento import CREDITO, DEBITO, FORMAS_PAGAMENTO, calcular_taxa_cartao
+from core.pagamento import CREDITO, DEBITO, FORMAS_PAGAMENTO, calcular_taxa_cartao, valor_pago_pelo_cliente
 from core.database import supabase
 from core.security import limpar_telefone
 from modules.os.schemas import OSCreate, OSItemCreate, OSUpdate
@@ -339,11 +339,17 @@ def _pedir_pagamento(ctx: Ctx, o: dict, forma: Optional[str], parcelas: Optional
         parcelas = None
     total = float(o.get("total_geral") or 0)
     linha = f"Total {precos.brl(total)} · {_forma_txt(forma, parcelas)}"
-    if ctx.ver_custo and forma in (CREDITO, DEBITO):
-        cfg = supabase.table("configuracoes_empresa").select("taxa_debito_pct, taxas_credito_pct").eq("empresa_id", ctx.empresa).limit(1).execute().data
+    if forma in (CREDITO, DEBITO):
+        cfg = supabase.table("configuracoes_empresa").select("taxa_debito_pct, taxas_credito_pct, parcelas_sem_juros").eq("empresa_id", ctx.empresa).limit(1).execute().data
         taxa = calcular_taxa_cartao(forma, parcelas, total, cfg[0] if cfg else None)
-        linha += (f"\nTaxa da maquininha {str(taxa['taxa_cartao_pct']).replace('.', ',')}% = {precos.brl(taxa['valor_taxa_cartao'])} · "
-                  f"líquido {precos.brl(total - taxa['valor_taxa_cartao'])}") if taxa["taxa_cartao_pct"] else "\n_(sem taxa de cartão configurada na oficina)_"
+        if taxa["taxa_paga_pelo_cliente"]:  # todo mundo precisa saber quanto cobrar do cliente
+            cliente = valor_pago_pelo_cliente(total, taxa)
+            linha += f"\n💳 *Com juros*: cliente paga {precos.brl(cliente)} ({parcelas}x de {precos.brl(cliente / parcelas)}); a oficina recebe {precos.brl(total)}"
+        elif ctx.ver_custo and taxa["taxa_cartao_pct"]:
+            linha += (f"\n💳 Sem juros: taxa {str(taxa['taxa_cartao_pct']).replace('.', ',')}% = {precos.brl(taxa['valor_taxa_cartao'])} paga pela oficina · "
+                      f"líquido {precos.brl(total - taxa['valor_taxa_cartao'])}")
+        elif ctx.ver_custo and not taxa["taxa_cartao_pct"]:
+            linha += "\n_(sem taxa de cartão configurada na oficina)_"
     antes = " (vou finalizar e marcar paga)" if atual == "EXECUCAO" else ""
     sessao.definir_estado(ctx.quem, "AGUARDANDO_CONFIRMACAO_STATUS", {"os_id": o["id"], "novo_status": "PAGO", "forma": forma, "parcelas": parcelas})
     return f"{CAB}Marcar a OS *{_resumo(o)}* como *paga*{antes}?\n{linha}\n*1* — Sim · *0* — Não"

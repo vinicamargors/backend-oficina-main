@@ -117,10 +117,10 @@ def test_forma_da_resposta():
 def test_calcular_taxa_cartao():
     from core.pagamento import calcular_taxa_cartao
     cfg = {"taxa_debito_pct": 1.5, "taxas_credito_pct": {"1": 3.0, "3": 4.5}}
-    assert calcular_taxa_cartao("Cartão de Crédito", 3, 1000, cfg) == {"parcelas": 3, "taxa_cartao_pct": 4.5, "valor_taxa_cartao": 45.0}
+    assert calcular_taxa_cartao("Cartão de Crédito", 3, 1000, cfg) == {"parcelas": 3, "taxa_cartao_pct": 4.5, "valor_taxa_cartao": 45.0, "taxa_paga_pelo_cliente": False}
     assert calcular_taxa_cartao("Cartão de Crédito", None, 200, cfg)["valor_taxa_cartao"] == 6.0
-    assert calcular_taxa_cartao("Cartão de Débito", 5, 200, cfg) == {"parcelas": 1, "taxa_cartao_pct": 1.5, "valor_taxa_cartao": 3.0}
-    assert calcular_taxa_cartao("PIX", 3, 200, cfg) == {"parcelas": None, "taxa_cartao_pct": 0, "valor_taxa_cartao": 0}
+    assert calcular_taxa_cartao("Cartão de Débito", 5, 200, cfg) == {"parcelas": 1, "taxa_cartao_pct": 1.5, "valor_taxa_cartao": 3.0, "taxa_paga_pelo_cliente": False}
+    assert calcular_taxa_cartao("PIX", 3, 200, cfg) == {"parcelas": None, "taxa_cartao_pct": 0, "valor_taxa_cartao": 0, "taxa_paga_pelo_cliente": False}
     assert calcular_taxa_cartao("Cartão de Crédito", 12, 200, None)["valor_taxa_cartao"] == 0
 
 
@@ -415,3 +415,22 @@ def test_aplicar_taxa_na_os(monkeypatch):
     campos = {"status": "PAGO", "forma_pagamento": "Cartão de Crédito", "parcelas": 3}
     os_svc._aplicar_taxa_cartao(campos, {"total_geral": 1000, "lucro_estimado": 300, "valor_taxa_cartao": 0}, "e1")
     assert (campos["parcelas"], campos["taxa_cartao_pct"], campos["valor_taxa_cartao"], campos["lucro_estimado"]) == (3, 4.5, 45.0, 255.0)
+
+
+
+@pytest.mark.cenario("PAG-4", "Acima do limite sem juros o cliente paga a taxa (oficina recebe o total, lucro intacto); até o limite a oficina paga")
+def test_sem_juros_x_com_juros(monkeypatch):
+    from core.pagamento import calcular_taxa_cartao, valor_pago_pelo_cliente
+    cfg = {"parcelas_sem_juros": 6, "taxas_credito_pct": {"6": 8.0, "12": 16.6666667}}
+    com = calcular_taxa_cartao("Cartão de Crédito", 12, 4000, cfg)
+    assert com["taxa_paga_pelo_cliente"] and valor_pago_pelo_cliente(4000, com) == 4800.0
+    sem = calcular_taxa_cartao("Cartão de Crédito", 6, 4000, cfg)
+    assert not sem["taxa_paga_pelo_cliente"] and sem["valor_taxa_cartao"] == 320.0 and valor_pago_pelo_cliente(4000, sem) == 4000.0
+    import modules.os.service as os_svc
+    q = SimpleNamespace()
+    q.select = q.eq = q.limit = lambda *a: q
+    q.execute = lambda: SimpleNamespace(data=[cfg])
+    monkeypatch.setattr(os_svc, "supabase", SimpleNamespace(table=lambda _n: q))
+    campos = {"status": "PAGO", "forma_pagamento": "Cartão de Crédito", "parcelas": 12}
+    os_svc._aplicar_taxa_cartao(campos, {"total_geral": 4000, "lucro_estimado": 1000}, "e1")
+    assert campos["taxa_paga_pelo_cliente"] and campos["lucro_estimado"] == 1000

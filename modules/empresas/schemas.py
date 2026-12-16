@@ -57,6 +57,7 @@ class ConfigUpdate(BaseModel):
     valor_hora_extra_padrao: Optional[float] = None
     margem_padrao_pct: Optional[float] = Field(None, ge=0, le=1000)
     taxa_debito_pct: Optional[float] = Field(None, ge=0, le=100)
+    parcelas_sem_juros: Optional[int] = Field(None, ge=0, le=12)  # acima disso o cliente paga a taxa (com juros)
     taxas_credito_pct: Optional[dict[str, float]] = None  # {"1": 3.19, ..., "12": 12.9}
 
     @field_validator("taxas_credito_pct")
