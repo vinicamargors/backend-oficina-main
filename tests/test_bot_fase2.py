@@ -452,3 +452,31 @@ def test_link_orcamento(ctx, monkeypatch):
     from urllib.parse import unquote
     assert "https://wa.me/5511988887777?text=" in r
     assert "4x Óleo 5W30: *R$ 180,00*" in unquote(r) and "Olá, *Marcos*" in unquote(r) and "Chave PIX" not in unquote(r)
+
+
+
+@pytest.mark.cenario("BOT2-23", "Fallback: 3.5 lite com cota estourada (429) passa pro 3.1 na mesma mensagem e fica marcado até o reset")
+def test_fallback_modelos(monkeypatch):
+    chamados = []
+    def gerar(model, contents, config):
+        chamados.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise RuntimeError("429 RESOURCE_EXHAUSTED quota")
+        return SimpleNamespace(text='{"eh_demanda_os": false, "intencao": "outro"}', usage_metadata=None)
+    monkeypatch.setattr(gemini, "MODELOS", ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"])
+    monkeypatch.setattr(gemini, "_esgotado_ate", {})
+    monkeypatch.setattr(gemini, "_cliente", lambda: SimpleNamespace(models=SimpleNamespace(generate_content=gerar)))
+    monkeypatch.setattr(gemini, "_registrar", lambda *a: None)
+    quem = {"empresa_id": "e", "usuario_id": "u"}
+    assert gemini.extrair_comando(quem, "texto", "oi", None, None, None).intencao == "outro"
+    assert chamados == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    gemini.extrair_comando(quem, "texto", "oi", None, None, None)
+    assert chamados[2:] == ["gemini-3.1-flash-lite"]  # 3.5 esgotado: nem tenta
+    chamados.clear()
+    def tudo_falha(model, contents, config):
+        chamados.append(model); raise RuntimeError("500")
+    monkeypatch.setattr(gemini, "_esgotado_ate", {})
+    monkeypatch.setattr(gemini, "_cliente", lambda: SimpleNamespace(models=SimpleNamespace(generate_content=tudo_falha)))
+    with pytest.raises(gemini.GeminiIndisponivel):
+        gemini.extrair_comando(quem, "texto", "oi", None, None, None)
+    assert chamados == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"] and not gemini._esgotado_ate  # erro comum não marca cota
