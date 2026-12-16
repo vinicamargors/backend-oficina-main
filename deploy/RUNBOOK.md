@@ -142,3 +142,5 @@ sudo docker compose up -d whatsapp-bot && sudo docker compose logs -f whatsapp-b
 **Conferir:** `docker compose ps` mostra `whatsapp-bot` healthy só na VM escolhida. `/health` do container (rede interna) devolve `{"conectado":true,...}`.
 Logs nunca trazem número completo nem texto de mensagem: só os 4 últimos dígitos.
 Se aparecer `lid_sem_pn`, o WhatsApp mandou um contato só com LID e sem número: esse colaborador não recebe resposta até o número aparecer.
+
+**Observabilidade (cargo master):** `GET /api/v1/admin/bot?dias=7&empresa_id=...` devolve o consumo de IA por oficina/dia/tipo (chamadas, falhas, latência, tokens) e o estado da conexão. A conexão só é vista pela API da VM que roda o bot (`BOT_HEALTH_URL`, padrão `http://whatsapp-bot:3000/health`); na outra VM aparece `conectado: null`. A limpeza das mensagens com mais de 7 dias roda junto do backup diário (`backup.sh`).

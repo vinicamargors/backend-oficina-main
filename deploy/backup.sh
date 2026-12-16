@@ -64,3 +64,6 @@ if [ -n "${BACKUP_DRIVE_REMOTE:-}" ]; then
   rclone delete --min-age 30d "${BACKUP_DRIVE_REMOTE%/}"
   echo "backup criptografado enviado ao Google Drive"
 fi
+
+# Limpeza do bot de WhatsApp: o controle de mensagens repetidas só precisa dos últimos dias. Falhar aqui não invalida o backup.
+"${PG[@]}" sh -c 'psql "$PGURL" -Atc "delete from public.bot_mensagens_processadas where recebida_em < now() - interval '"'"'7 days'"'"'"' || echo "aviso: limpeza do bot falhou" >&2
