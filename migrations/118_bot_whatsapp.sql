@@ -1,7 +1,7 @@
--- 116: bot de WhatsApp para a equipe (Baileys + FastAPI). Plano: docs/backlog/TO DO/PLANO_IMPLEMENTACAO_BOT_WHATSAPP.md
+-- 118: bot de WhatsApp para a equipe (Baileys + FastAPI). Plano: docs/backlog/TO DO/PLANO_IMPLEMENTACAO_BOT_WHATSAPP.md
 -- ADITIVA: só cria tabelas, função e extensões novas. Não lê nem altera nenhum dado existente.
 -- Sem acesso para anon/authenticated (só o backend, via service_role). Rollback no fim.
--- 114 e 115 já estão em uso nos worktrees (feriados); conferir o próximo número livre antes de aplicar.
+-- 116 e 117 (feriados, onboarding) já estão na main; conferir o próximo número livre antes de aplicar.
 BEGIN;
 
 CREATE SCHEMA IF NOT EXISTS extensions;
