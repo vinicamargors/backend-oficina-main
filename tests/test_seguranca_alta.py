@@ -61,6 +61,7 @@ def test_x804_validar_passaporte_bloqueia_empresa_desativada(monkeypatch):
         else:
             data = [{"id": "emp1", "ativo": False}]
         t = SimpleNamespace(select=lambda *a: t, eq=lambda *a: t, like=lambda *a: t, execute=lambda: SimpleNamespace(data=data))
+        t.not_ = SimpleNamespace(is_=lambda *a: t)
         return t
 
     monkeypatch.setattr(sec, "supabase", SimpleNamespace(table=fake_table))
