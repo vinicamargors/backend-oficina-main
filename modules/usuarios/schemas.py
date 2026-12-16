@@ -56,6 +56,7 @@ class UsuarioEquipeResponse(BaseModel):
 class UsuarioResponse(UsuarioBase):
     id: UUID
     empresa_id: Optional[UUID] = None
+    onboarding_pendente: bool = False  # da empresa: oficina recém-cadastrada que ainda não respondeu o onboarding
 
 
 class ConviteCreate(BaseModel):
