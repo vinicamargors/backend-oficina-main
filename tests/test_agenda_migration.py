@@ -29,3 +29,11 @@ def test_migration_113_tempo_na_etapa():
     assert "NEW.status IS DISTINCT FROM OLD.status" in sql
     # a busca do Radar também enxerga a coluna
     assert "o.etapa_alterada_em" in sql and "o.mecanico_responsavel_id" in sql
+
+
+def test_migration_114_feriados_brasil():
+    sql = (Path(__file__).resolve().parent.parent / "migrations" / "114_feriados_brasil.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS public.feriados_brasil" in sql
+    assert "UNIQUE (data, tipo, uf, codigo_ibge)" in sql  # alvo do upsert do importador
+    assert "tipo IN ('NACIONAL','ESTADUAL','MUNICIPAL')" in sql
+    assert "ENABLE ROW LEVEL SECURITY" in sql and "REVOKE ALL ON public.feriados_brasil FROM PUBLIC, anon, authenticated" in sql

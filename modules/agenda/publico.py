@@ -12,6 +12,7 @@ from core.security import limpar_telefone
 from core.tempo import FUSO_BR, agora_br
 from . import disponibilidade as disp
 from . import service
+from .feriados import feriados_da_empresa
 from .schemas import AgendarPublicoRequest
 
 _log = logging.getLogger("mecanify.agenda.publico")
@@ -65,7 +66,8 @@ def _meia_noite(d: date) -> datetime:
 
 def _livres(cfg: dict, tipo: dict, data: date, agora: datetime) -> list[str]:
     eventos = _eventos(cfg["empresa_id"], _meia_noite(data), _meia_noite(data + timedelta(days=1)))
-    return disp.horarios_livres(data, tipo["duracao_min"], cfg, eventos, agora, feriado=False)
+    feriado = data in feriados_da_empresa(cfg["empresa_id"], data, data)
+    return disp.horarios_livres(data, tipo["duracao_min"], cfg, eventos, agora, feriado=feriado)
 
 
 def oficina(slug: str, request: Request) -> dict:
@@ -87,9 +89,10 @@ def dias(slug: str, mes: str, tipo_id, request: Request) -> dict:
     agora = agora_br()
     primeiro, ultimo = date(ano, m, 1), date(ano, m, n)
     eventos = _eventos(cfg["empresa_id"], _meia_noite(primeiro), _meia_noite(ultimo + timedelta(days=1)))
+    feriados = feriados_da_empresa(cfg["empresa_id"], primeiro, ultimo)
     return {
         d.isoformat(): ("FECHADO" if d < agora.date()
-                        else disp.status_dia(d, tipo["duracao_min"], cfg, eventos, agora, feriado=False))
+                        else disp.status_dia(d, tipo["duracao_min"], cfg, eventos, agora, feriado=d in feriados))
         for d in (primeiro + timedelta(days=i) for i in range(n))
     }
 

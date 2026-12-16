@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import core.security as security
 from core.tempo import FUSO_BR
 from main import app
-from modules.agenda import service
+from modules.agenda import feriados, service
 
 A = "11111111-1111-1111-1111-111111111111"
 B = "22222222-2222-2222-2222-222222222222"
@@ -117,6 +117,7 @@ def api(monkeypatch):
     db.tabelas["agenda_configuracoes"] = [cfg(A), cfg(B)]
     monkeypatch.setattr(service, "supabase", db)
     monkeypatch.setattr(security, "supabase", db)
+    monkeypatch.setattr(feriados, "supabase", db)
 
     def logar(cargo="DONO", empresa=A):
         app.dependency_overrides[security.validar_passaporte] = lambda: {"id": "u1", "cargo": cargo, "empresa_id": empresa}
