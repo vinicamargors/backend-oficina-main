@@ -52,6 +52,9 @@ class ExtracaoComando(BaseModel):
     dados_abertura: DadosAbertura
     itens: list[ItemExtraido]
     novo_status: Optional[Literal["ORCAMENTO", "AGUARDANDO_PECA", "EXECUCAO", "FINALIZADO", "PAGO", "ORCAMENTO_RECUSADO"]] = Field(...)
+    forma_pagamento: Optional[Literal["PIX", "Cartão de Crédito", "Cartão de Débito", "Dinheiro", "Boleto / Faturado", "TED / Transferência"]] = Field(
+        ..., description="Só com novo_status=PAGO e se a forma foi dita.")
+    parcelas: Optional[int] = Field(..., description="Só cartão de crédito: em quantas vezes ('3x', 'em 3 vezes'). 'à vista' no crédito = 1.")
     quer_lista: bool = Field(..., description="True se pediu a lista de carros/OS ('quais carros estão comigo', 'OS abertas', 'outra OS').")
     refere_os_em_foco: bool = Field(..., description="True só se a mensagem fala da OS em foco sem citá-la ('essa OS', 'como tá ela', 'o que já lancei').")
 
@@ -64,6 +67,8 @@ def _completar(d: dict) -> dict:
         d[chave] = {c: bloco.get(c) for c in campos.model_fields}
     d["itens"] = [{"quantidade": 1, "valor_custo": None, "valor_venda": None, **i} for i in (d.get("itens") or []) if isinstance(i, dict)]
     d.setdefault("novo_status", None)
+    d.setdefault("forma_pagamento", None)
+    d.setdefault("parcelas", None)
     d.setdefault("quer_lista", False)
     d.setdefault("refere_os_em_foco", False)
     return d
@@ -78,7 +83,7 @@ Regras:
 - abrir_os: pediu para abrir/criar OS (placa e/ou cliente, relato do problema).
 - lancar_itens: peças, mão de obra ou serviço terceirizado. Mão de obra: descricao ligada ao serviço ('Mão de obra - troca de filtro'). Guarde números técnicos ('óleo 5W30').
 - Preço: valor dito sem a palavra custo = valor_venda. 'custo 50' / 'paguei 50' = valor_custo. Os dois ditos = os dois. Mão de obra só tem valor_venda.
-- alterar_status: novo_status entre ORCAMENTO, AGUARDANDO_PECA, EXECUCAO, FINALIZADO, PAGO. ('começou' = EXECUCAO, 'terminou/pronto' = FINALIZADO, 'paga' = PAGO).
+- alterar_status: novo_status entre ORCAMENTO, AGUARDANDO_PECA, EXECUCAO, FINALIZADO, PAGO. ('começou' = EXECUCAO, 'terminou/pronto' = FINALIZADO, 'paga/pagou/recebi' = PAGO). Com PAGO preencha forma_pagamento e parcelas se foram ditas ('pagou no crédito em 3x' = Cartão de Crédito, 3).
 - consultar_os: quer ver uma OS (preencha os_referencia, ou refere_os_em_foco=true se for 'essa/ela') ou a lista de OS/carros/clientes ('OS abertas', 'outra ordem', 'consultar clientes': quer_lista=true).
 - trocar_os_foco: 'agora tô mexendo na 01242', 'muda pro Civic do Marcos'. Sem citar qual ('trocar de OS'): os_referencia vazio.
 - sair_foco: 'sai dessa OS', 'não estou mais nessa', 'terminei com esse carro'.
