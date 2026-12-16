@@ -13,6 +13,7 @@ import httpx
 from fastapi import HTTPException
 
 from core.consulta import todas
+from core.pagamento import CREDITO, DEBITO, FORMAS_PAGAMENTO, calcular_taxa_cartao, valor_pago_pelo_cliente
 from core.database import supabase
 from core.security import limpar_telefone
 from modules.os.schemas import OSCreate, OSItemCreate, OSUpdate
@@ -195,7 +196,7 @@ def _seguir_com_os(ctx: Ctx, o: dict, pend: dict) -> str:
         sessao.focar(ctx.quem, o["id"])
         return _detalhe_os(ctx, o)
     if acao == "status":
-        return _pedir_status(ctx, o, pend["novo_status"])
+        return _pedir_status(ctx, o, pend["novo_status"], pend)
     return _pedir_confirmacao_itens(ctx, o, pend["itens"])
 
 
@@ -264,15 +265,12 @@ def executar_nota(ctx: Ctx, nota) -> Optional[str]:
 
 
 # ---------------------------------------------------------------- status
-def _pedir_status(ctx: Ctx, o: dict, novo: Optional[str]) -> str:
+def _pedir_status(ctx: Ctx, o: dict, novo: Optional[str], pag: Optional[dict] = None) -> str:
     atual = o["status"]
     if not novo:
-        return f"{CAB}Pra qual etapa mover a OS {_num(o)}? (Orçamento, Aguardando peça, Em execução ou Finalizada)"
+        return f"{CAB}Pra qual etapa mover a OS {_num(o)}? (Orçamento, Aguardando peça, Em execução, Finalizada ou Paga)"
     if novo == "PAGO":
-        if atual == "EXECUCAO":
-            sessao.definir_estado(ctx.quem, "AGUARDANDO_CONFIRMACAO_STATUS", {"os_id": o["id"], "novo_status": "FINALIZADO"})
-            return f"{CAB}Pagamento só pelo sistema. Posso mover a OS {_num(o)} para *Finalizada*?\n*1* — Sim · *0* — Não"
-        return f"{CAB}Pagamento só pelo sistema (Dono, Atendente ou Financeiro dão baixa lá)."
+        return _pedir_pagamento(ctx, o, (pag or {}).get("forma"), (pag or {}).get("parcelas"))
     if "ORCAMENTO_RECUSADO" in (novo, atual):
         return f"{CAB}Recusar ou reabrir orçamento só pelo sistema."
     if atual == novo:
@@ -290,11 +288,71 @@ def _confirmar_status(ctx: Ctx, p: dict) -> str:
     if not o:
         return f"{CAB}Não achei mais essa OS."
     try:
-        atualizar_os(p["os_id"], ctx.empresa, OSUpdate(status=p["novo_status"]), ctx.usuario)
+        if p["novo_status"] == "PAGO":
+            if o["status"] == "EXECUCAO":  # finaliza e recebe numa resposta só
+                atualizar_os(p["os_id"], ctx.empresa, OSUpdate(status="FINALIZADO"), ctx.usuario)
+            atualizar_os(p["os_id"], ctx.empresa, OSUpdate(status="PAGO", forma_pagamento=p["forma"], parcelas=p.get("parcelas")), ctx.usuario)
+        else:
+            atualizar_os(p["os_id"], ctx.empresa, OSUpdate(status=p["novo_status"]), ctx.usuario)
     except HTTPException as exc:
         return f"{CAB}⚠ {exc.detail}"
     sessao.focar(ctx.quem, o["id"])
+    if p["novo_status"] == "PAGO":
+        return f"{CAB}✅ OS {_num(o)} marcada como *paga* ({_forma_txt(p['forma'], p.get('parcelas'))})."
     return f"{CAB}✅ OS {_num(o)} agora está em *{ROTULOS[p['novo_status']]}*."
+
+
+# ---------------------------------------------------------------- pagamento
+def _forma_txt(forma: str, parcelas: Optional[int]) -> str:
+    return f"{forma} em {parcelas}x" if forma == CREDITO and parcelas else forma
+
+
+def _forma_da_resposta(texto: str) -> Optional[str]:
+    """'2' (posição na lista), 'credito', 'pix', 'débito'... → nome oficial da forma."""
+    p = camada0.tokens(texto)
+    if len(p) == 1 and p[0].isdigit() and 1 <= int(p[0]) <= len(FORMAS_PAGAMENTO):
+        return FORMAS_PAGAMENTO[int(p[0]) - 1]
+    palavras = set(p)
+    for chave, forma in (("pix", "PIX"), ("credito", CREDITO), ("debito", DEBITO), ("dinheiro", "Dinheiro"),
+                         ("especie", "Dinheiro"), ("boleto", "Boleto / Faturado"), ("faturado", "Boleto / Faturado"),
+                         ("ted", "TED / Transferência"), ("transferencia", "TED / Transferência")):
+        if chave in palavras:
+            return forma
+    return None
+
+
+def _pedir_pagamento(ctx: Ctx, o: dict, forma: Optional[str], parcelas: Optional[int]) -> str:
+    """Coleta forma (e parcelas no crédito) e pede confirmação. Todos os cargos podem marcar pago pelo bot."""
+    atual = o["status"]
+    if atual == "PAGO":
+        return f"{CAB}A OS {_num(o)} já está paga."
+    if atual not in ("FINALIZADO", "EXECUCAO"):
+        return f"{CAB}A OS {_num(o)} está em {ROTULOS.get(atual, atual)}: só dá pra receber depois de finalizada."
+    if not forma:
+        sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_PAGAMENTO", {"os_id": o["id"], "faltando": "forma"})
+        opcoes = "\n".join(f"*{i}* — {f}" for i, f in enumerate(FORMAS_PAGAMENTO, 1))
+        return f"{CAB}Qual foi a forma de pagamento da OS {_num(o)}?\n{opcoes}"
+    if forma == CREDITO and not parcelas:
+        sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_PAGAMENTO", {"os_id": o["id"], "faltando": "parcelas", "forma": forma})
+        return f"{CAB}Crédito em quantas vezes? (1 a 12)"
+    if forma != CREDITO:
+        parcelas = None
+    total = float(o.get("total_geral") or 0)
+    linha = f"Total {precos.brl(total)} · {_forma_txt(forma, parcelas)}"
+    if forma in (CREDITO, DEBITO):
+        cfg = supabase.table("configuracoes_empresa").select("taxa_debito_pct, taxas_credito_pct, parcelas_sem_juros").eq("empresa_id", ctx.empresa).limit(1).execute().data
+        taxa = calcular_taxa_cartao(forma, parcelas, total, cfg[0] if cfg else None)
+        if taxa["taxa_paga_pelo_cliente"]:  # todo mundo precisa saber quanto cobrar do cliente
+            cliente = valor_pago_pelo_cliente(total, taxa)
+            linha += f"\n💳 *Com juros*: cliente paga {precos.brl(cliente)} ({parcelas}x de {precos.brl(cliente / parcelas)}); a oficina recebe {precos.brl(total)}"
+        elif ctx.ver_custo and taxa["taxa_cartao_pct"]:
+            linha += (f"\n💳 Sem juros: taxa {str(taxa['taxa_cartao_pct']).replace('.', ',')}% = {precos.brl(taxa['valor_taxa_cartao'])} paga pela oficina · "
+                      f"líquido {precos.brl(total - taxa['valor_taxa_cartao'])}")
+        elif ctx.ver_custo and not taxa["taxa_cartao_pct"]:
+            linha += "\n_(sem taxa de cartão configurada na oficina)_"
+    antes = " (vou finalizar e marcar paga)" if atual == "EXECUCAO" else ""
+    sessao.definir_estado(ctx.quem, "AGUARDANDO_CONFIRMACAO_STATUS", {"os_id": o["id"], "novo_status": "PAGO", "forma": forma, "parcelas": parcelas})
+    return f"{CAB}Marcar a OS *{_resumo(o)}* como *paga*{antes}?\n{linha}\n*1* — Sim · *0* — Não"
 
 
 # ---------------------------------------------------------------- consultar
@@ -460,7 +518,8 @@ def executar(ctx: Ctx, extr: ExtracaoComando) -> Optional[str]:
         tipo, achado = _resolver_os(ctx, extr.os_referencia, usar_foco=extr.intencao == "alterar_status")
         if tipo == "nada":
             return CAB + achado
-        pend = {"acao": "foco"} if extr.intencao == "trocar_os_foco" else {"acao": "status", "novo_status": extr.novo_status}
+        pend = {"acao": "foco"} if extr.intencao == "trocar_os_foco" else {
+            "acao": "status", "novo_status": extr.novo_status, "forma": extr.forma_pagamento, "parcelas": extr.parcelas}
         if tipo == "lista":
             return _pedir_escolha_os(ctx, achado, pend, "Qual OS?")
         return _seguir_com_os(ctx, achado, pend)
@@ -522,6 +581,21 @@ def responder_estado(ctx: Ctx, texto: str) -> Optional[str]:
         if placa:
             return _abrir(ctx, _Dados(placa=placa), cliente_nome=p.get("cliente_nome"), relato=p.get("relato"))
         return None
+
+    if estado == "AGUARDANDO_DADOS_PAGAMENTO":
+        o = _os_por_id(ctx, p["os_id"])
+        if not o:
+            return RESP_NADA
+        if p.get("faltando") == "parcelas":
+            n = int(palavras[0].rstrip("x")) if palavras and palavras[0].rstrip("x").isdigit() else None
+            if not n or not 1 <= n <= 12 or len(palavras) > 3:
+                return f"{CAB}Manda só o número de parcelas, de 1 a 12, ou *0* para cancelar."
+            return _pedir_pagamento(ctx, o, p["forma"], n)
+        forma = _forma_da_resposta(texto)
+        if not forma:
+            return None if len(palavras) > 4 else f"{CAB}Responda o número da forma (1 a {len(FORMAS_PAGAMENTO)}) ou *0* para cancelar."
+        n = next((int(x.rstrip("x")) for x in palavras if x.rstrip("x").isdigit() and x.endswith("x")), None)
+        return _pedir_pagamento(ctx, o, forma, n if n and 1 <= n <= 12 else None)
 
     if estado == "AGUARDANDO_DADOS_ABERTURA":
         if len(palavras) > 6:

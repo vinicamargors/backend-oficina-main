@@ -18,6 +18,7 @@ class OSUpdate(BaseModel):
     km_atual: Optional[int] = None
     status: Optional[Literal['ORCAMENTO', 'AGUARDANDO_PECA', 'EXECUCAO', 'FINALIZADO', 'PAGO', 'ORCAMENTO_RECUSADO']] = None
     forma_pagamento: FormaPagamento = None
+    parcelas: Optional[int] = Field(default=None, ge=1, le=12)  # só cartão de crédito
 
 class OSItemCreate(BaseModel):
     estoque_id: Optional[UUID] = None

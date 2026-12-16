@@ -84,14 +84,54 @@ def ctx(monkeypatch):
 OS = {"id": "o1", "numero": 1239, "status": "EXECUCAO", "veiculos": {"placa": "ABC1D23", "modelo": "Civic", "cor": "Prata"}, "clientes": {"nome": "Marcos"}}
 
 
-@pytest.mark.cenario("BOT2-6", "Ninguém marca PAGO pelo bot: em execução oferece Finalizado, nos demais manda pro sistema")
-def test_pago_so_pelo_sistema(ctx):
-    r = fluxos._pedir_status(ctx, OS, "PAGO")
-    assert "Pagamento só pelo sistema" in r and "Finalizada" in r
-    assert ctx.estados == [("AGUARDANDO_CONFIRMACAO_STATUS", {"os_id": "o1", "novo_status": "FINALIZADO"})]
-    ctx.estados.clear()
-    r = fluxos._pedir_status(ctx, {**OS, "status": "FINALIZADO"}, "PAGO")
-    assert "só pelo sistema" in r and ctx.estados == []
+@pytest.mark.cenario("BOT2-6", "Pagamento pelo bot (qualquer cargo): pede a forma; crédito pede parcelas; só depois de finalizada (ou em execução, que finaliza junto)")
+def test_pagamento_pelo_bot(ctx, monkeypatch):
+    monkeypatch.setattr(fluxos, "supabase", SimpleNamespace(table=lambda _n: SimpleNamespace(
+        select=lambda *a: SimpleNamespace(eq=lambda *a: SimpleNamespace(limit=lambda *a: SimpleNamespace(execute=lambda: SimpleNamespace(data=[{"taxa_debito_pct": 1.5, "taxas_credito_pct": {"3": 4.5}}])))))))
+    os_fin = {**OS, "status": "FINALIZADO", "total_geral": 1000}
+    assert "forma de pagamento" in fluxos._pedir_status(ctx, os_fin, "PAGO") and ctx.estados[-1][1]["faltando"] == "forma"
+    monkeypatch.setattr(fluxos, "_os_por_id", lambda c, i: os_fin)
+    _com_estado(ctx, "AGUARDANDO_DADOS_PAGAMENTO", ctx.estados[-1][1])
+    assert "quantas vezes" in fluxos.responder_estado(ctx, "2")
+    _com_estado(ctx, "AGUARDANDO_DADOS_PAGAMENTO", ctx.estados[-1][1])
+    assert "1 a 12" in fluxos.responder_estado(ctx, "15")
+    r = fluxos.responder_estado(ctx, "3x")
+    assert "Cartão de Crédito em 3x" in r and ctx.estados[-1] == ("AGUARDANDO_CONFIRMACAO_STATUS", {"os_id": "o1", "novo_status": "PAGO", "forma": "Cartão de Crédito", "parcelas": 3})
+    assert "custo" not in r and "taxa" not in r.lower()  # mecânico não vê a taxa
+    ctx.quem["cargo"] = "DONO"
+    r = fluxos._pedir_pagamento(ctx, os_fin, "Cartão de Crédito", 3)
+    assert "4,5% = R$ 45,00" in r and "líquido R$ 955,00" in r
+    assert "finalizar e marcar paga" in fluxos._pedir_pagamento(ctx, {**os_fin, "status": "EXECUCAO"}, "PIX", None)
+    assert "só dá pra receber depois" in fluxos._pedir_pagamento(ctx, {**os_fin, "status": "ORCAMENTO"}, "PIX", None)
+    assert "já está paga" in fluxos._pedir_pagamento(ctx, {**os_fin, "status": "PAGO"}, "PIX", None)
+
+
+@pytest.mark.cenario("BOT2-6b", "Forma de pagamento pela resposta: número da lista ou palavra ('crédito em 3x', 'pix', 'dinheiro')")
+def test_forma_da_resposta():
+    assert fluxos._forma_da_resposta("1") == "PIX" and fluxos._forma_da_resposta("no crédito") == "Cartão de Crédito"
+    assert fluxos._forma_da_resposta("débito") == "Cartão de Débito" and fluxos._forma_da_resposta("em espécie") == "Dinheiro"
+    assert fluxos._forma_da_resposta("sei lá") is None
+
+
+@pytest.mark.cenario("PAG-1", "Taxa da maquininha: crédito pela tabela por parcelas, débito % único, outras formas sem taxa, sem config = 0")
+def test_calcular_taxa_cartao():
+    from core.pagamento import calcular_taxa_cartao
+    cfg = {"taxa_debito_pct": 1.5, "taxas_credito_pct": {"1": 3.0, "3": 4.5}}
+    assert calcular_taxa_cartao("Cartão de Crédito", 3, 1000, cfg) == {"parcelas": 3, "taxa_cartao_pct": 4.5, "valor_taxa_cartao": 45.0, "taxa_paga_pelo_cliente": False}
+    assert calcular_taxa_cartao("Cartão de Crédito", None, 200, cfg)["valor_taxa_cartao"] == 6.0
+    assert calcular_taxa_cartao("Cartão de Débito", 5, 200, cfg) == {"parcelas": 1, "taxa_cartao_pct": 1.5, "valor_taxa_cartao": 3.0, "taxa_paga_pelo_cliente": False}
+    assert calcular_taxa_cartao("PIX", 3, 200, cfg) == {"parcelas": None, "taxa_cartao_pct": 0, "valor_taxa_cartao": 0, "taxa_paga_pelo_cliente": False}
+    assert calcular_taxa_cartao("Cartão de Crédito", 12, 200, None)["valor_taxa_cartao"] == 0
+
+
+@pytest.mark.cenario("PAG-2", "Configuração das taxas do crédito aceita só parcelas 1..12 com % entre 0 e 100")
+def test_config_taxas_valida():
+    from pydantic import ValidationError
+    from modules.empresas.schemas import ConfigUpdate
+    assert ConfigUpdate(taxas_credito_pct={"1": 3, "12": 12.9}).taxas_credito_pct == {"1": 3.0, "12": 12.9}
+    for ruim in ({"13": 1}, {"1": -1}, {"2": 101}):
+        with pytest.raises(ValidationError):
+            ConfigUpdate(taxas_credito_pct=ruim)
 
 
 @pytest.mark.cenario("BOT2-7", "Recusar/reabrir orçamento e transição inválida não passam pelo bot")
@@ -360,3 +400,37 @@ def test_sair_voltar_e_trocar(ctx, monkeypatch):
     assert "Saí da OS #01239" in fluxos.sair_do_foco(ctx) and saidas == ["1199998888"]
     monkeypatch.setattr(fluxos, "_os_abertas", lambda c, **k: [OS])
     assert "Pra qual OS" in fluxos.executar(ctx, _extr(intencao="trocar_os_foco")) and ctx.estados[-1][1]["pend"] == {"acao": "foco"}
+
+
+@pytest.mark.cenario("PAG-3", "Ao marcar PAGO no crédito, a OS grava parcelas/taxa e o lucro cai o valor da taxa")
+def test_aplicar_taxa_na_os(monkeypatch):
+    import modules.os.service as os_svc
+    cfg = [{"taxa_debito_pct": 1.5, "taxas_credito_pct": {"3": 4.5}}]
+    q = SimpleNamespace()
+    q.select = lambda *a: q
+    q.eq = lambda *a: q
+    q.limit = lambda *a: q
+    q.execute = lambda: SimpleNamespace(data=cfg)
+    monkeypatch.setattr(os_svc, "supabase", SimpleNamespace(table=lambda _n: q))
+    campos = {"status": "PAGO", "forma_pagamento": "Cartão de Crédito", "parcelas": 3}
+    os_svc._aplicar_taxa_cartao(campos, {"total_geral": 1000, "lucro_estimado": 300, "valor_taxa_cartao": 0}, "e1")
+    assert (campos["parcelas"], campos["taxa_cartao_pct"], campos["valor_taxa_cartao"], campos["lucro_estimado"]) == (3, 4.5, 45.0, 255.0)
+
+
+
+@pytest.mark.cenario("PAG-4", "Acima do limite sem juros o cliente paga a taxa (oficina recebe o total, lucro intacto); até o limite a oficina paga")
+def test_sem_juros_x_com_juros(monkeypatch):
+    from core.pagamento import calcular_taxa_cartao, valor_pago_pelo_cliente
+    cfg = {"parcelas_sem_juros": 6, "taxas_credito_pct": {"6": 8.0, "12": 16.6666667}}
+    com = calcular_taxa_cartao("Cartão de Crédito", 12, 4000, cfg)
+    assert com["taxa_paga_pelo_cliente"] and valor_pago_pelo_cliente(4000, com) == 4800.0
+    sem = calcular_taxa_cartao("Cartão de Crédito", 6, 4000, cfg)
+    assert not sem["taxa_paga_pelo_cliente"] and sem["valor_taxa_cartao"] == 320.0 and valor_pago_pelo_cliente(4000, sem) == 4000.0
+    import modules.os.service as os_svc
+    q = SimpleNamespace()
+    q.select = q.eq = q.limit = lambda *a: q
+    q.execute = lambda: SimpleNamespace(data=[cfg])
+    monkeypatch.setattr(os_svc, "supabase", SimpleNamespace(table=lambda _n: q))
+    campos = {"status": "PAGO", "forma_pagamento": "Cartão de Crédito", "parcelas": 12}
+    os_svc._aplicar_taxa_cartao(campos, {"total_geral": 4000, "lucro_estimado": 1000}, "e1")
+    assert campos["taxa_paga_pelo_cliente"] and campos["lucro_estimado"] == 1000

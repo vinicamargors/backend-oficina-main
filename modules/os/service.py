@@ -93,6 +93,9 @@ def listar_os(
 def recalcular_totais_os(os_id: str):
     """Mão invisível que ajusta o faturamento da OS automaticamente"""
     itens = supabase.table("os_itens").select("*").eq("os_id", os_id).execute().data
+    os_row = supabase.table("ordens_servico").select("valor_taxa_cartao, taxa_paga_pelo_cliente").eq("id", os_id).execute().data
+    # taxa da maquininha sai do lucro, menos quando foi repassada ao cliente (parcelado com juros)
+    taxa_cartao = 0.0 if not os_row or os_row[0].get("taxa_paga_pelo_cliente") else float(os_row[0].get("valor_taxa_cartao") or 0)
 
     total_pecas = sum(i["quantidade"] * i["venda_unitario"] for i in itens if i["tipo"] in ["PECA", "TERCEIRIZADO"])
     total_mao_obra = sum(i["quantidade"] * i["venda_unitario"] for i in itens if i["tipo"] == "MAO_OBRA")
@@ -114,7 +117,7 @@ def recalcular_totais_os(os_id: str):
         "total_pecas": total_pecas,
         "total_mao_obra": total_mao_obra,
         "total_geral": venda_total,
-        "lucro_estimado": round(lucro, 2),
+        "lucro_estimado": round(lucro - taxa_cartao, 2),
     }).eq("id", os_id).execute()
 
 def _sincronizar_km_veiculo(veiculo_id: str, empresa_id: str, km_novo: int):
@@ -222,6 +225,10 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate, usuario: Optional
         campos["data_fechamento"] = agora_br().isoformat()
     if campos.get("status") == "PAGO" and not os_atual.get("pago_em"):
         campos["pago_em"] = agora_br().isoformat()
+    if campos.get("status") == "PAGO" and os_atual.get("status") != "PAGO":
+        _aplicar_taxa_cartao(campos, os_atual, empresa_id)
+    else:
+        campos.pop("parcelas", None)  # parcelas só valem no momento do pagamento
 
     response = supabase.table("ordens_servico").update(campos).eq("id", os_id).eq("empresa_id", empresa_id).execute()
     atualizada = response.data[0]
@@ -262,6 +269,18 @@ def atualizar_os(os_id: str, empresa_id: str, dados: OSUpdate, usuario: Optional
         )
 
     return atualizada
+
+def _aplicar_taxa_cartao(campos: dict, os_atual: dict, empresa_id: str) -> None:
+    """Grava parcelas e taxa da maquininha (pela tabela da oficina) e tira a taxa do lucro."""
+    from core.pagamento import calcular_taxa_cartao
+    cfg = supabase.table("configuracoes_empresa").select("taxa_debito_pct, taxas_credito_pct, parcelas_sem_juros").eq("empresa_id", empresa_id).limit(1).execute().data
+    forma = campos.get("forma_pagamento") or os_atual.get("forma_pagamento")
+    taxa = calcular_taxa_cartao(forma, campos.get("parcelas"), float(os_atual.get("total_geral") or 0), cfg[0] if cfg else None)
+    campos.update(taxa)
+    taxa_anterior = 0 if os_atual.get("taxa_paga_pelo_cliente") else float(os_atual.get("valor_taxa_cartao") or 0)
+    lucro_sem_taxa = float(os_atual.get("lucro_estimado") or 0) + taxa_anterior
+    campos["lucro_estimado"] = round(lucro_sem_taxa - (0 if taxa["taxa_paga_pelo_cliente"] else taxa["valor_taxa_cartao"]), 2)
+
 
 def _recusar_ou_reabrir(os_id: str, empresa_id: str, novo_status: str, usuario: Optional[dict], os_atual: dict) -> dict:
     """ORCAMENTO <-> ORCAMENTO_RECUSADO: status, estoque e histórico mudam juntos numa função SQL (migration 107)."""

@@ -56,6 +56,19 @@ class ConfigUpdate(BaseModel):
     paga_hora_extra_padrao: Optional[bool] = None
     valor_hora_extra_padrao: Optional[float] = None
     margem_padrao_pct: Optional[float] = Field(None, ge=0, le=1000)
+    taxa_debito_pct: Optional[float] = Field(None, ge=0, le=100)
+    parcelas_sem_juros: Optional[int] = Field(None, ge=0, le=12)  # acima disso o cliente paga a taxa (com juros)
+    taxas_credito_pct: Optional[dict[str, float]] = None  # {"1": 3.19, ..., "12": 12.9}
+
+    @field_validator("taxas_credito_pct")
+    @classmethod
+    def validar_taxas_credito(cls, v: Optional[dict]) -> Optional[dict]:
+        if v is None:
+            return v
+        for k, pct in v.items():
+            if k not in {str(n) for n in range(1, 13)} or pct is None or not 0 <= float(pct) <= 100:
+                raise ValueError("Taxas do crédito: parcelas de 1 a 12, cada uma entre 0 e 100%.")
+        return {k: float(p) for k, p in v.items()}
 
 class ConfiguracoesResponse(ConfigUpdate):
     id: Optional[UUID] = None
