@@ -115,6 +115,7 @@ app.include_router(agenda_router.agenda_publico_router, prefix="/api/v1/agenda/p
 app.include_router(agenda_router.router, prefix="/api/v1/agenda", tags=["Agenda"])
 app.include_router(formas_pagamento_router.router, prefix="/api/v1/formas-pagamento", tags=["Formas de pagamento"])
 app.include_router(bot_router.router, prefix="/api/v1/bot", tags=["Bot de Atendimento"])
+app.include_router(bot_router.admin_router, prefix="/api/v1/admin/bot", tags=["Admin / Bot"])
 app.include_router(assinaturas_router.planos_router, prefix="/api/v1/planos", tags=["Planos e Assinaturas"])
 app.include_router(assinaturas_router.router, prefix="/api/v1/assinaturas", tags=["Planos e Assinaturas"])
 app.include_router(assinaturas_router.webhooks_router, prefix="/api/v1/webhooks", tags=["Webhooks"])

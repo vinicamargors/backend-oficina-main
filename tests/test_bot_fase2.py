@@ -277,3 +277,37 @@ def test_imagem_usa_extrair_nota(servico, monkeypatch):
     req = EventoRequest(wamid="w9", telefone="5511999998888", tipo="imagem", texto="nota da 1239", midia_base64="AAAA", midia_mimetype="image/jpeg")
     assert service._entender(servico.ctx, req) == "itens da nota"
     assert vistos == [("nota da 1239", b"\x00\x00\x00")] and servico.chamadas == []
+
+
+# ------------------------------------------------------------------ Fase 4: observabilidade
+@pytest.mark.cenario("BOT4-1", "Consumo agrupa por oficina, dia e tipo: chamadas, falhas, latência média e tokens; mais recente primeiro")
+def test_resumo_de_consumo():
+    from modules.bot import consumo
+    base = {"empresa_id": "e1", "tipo_entrada": "audio", "sucesso": True, "tokens_entrada": 100, "tokens_saida": 20}
+    linhas = [
+        {**base, "created_at": "2026-12-15T10:00:00-03:00", "latencia_ms": 1000},
+        {**base, "created_at": "2026-12-15T11:00:00-03:00", "latencia_ms": 3000, "sucesso": False},
+        {**base, "created_at": "2026-12-16T09:00:00-03:00", "latencia_ms": 500, "tipo_entrada": "texto"},
+    ]
+    r = consumo.resumir(linhas)
+    assert [(x["dia"], x["tipo_entrada"]) for x in r] == [("2026-12-16", "texto"), ("2026-12-15", "audio")]
+    assert r[1] == {"empresa_id": "e1", "dia": "2026-12-15", "tipo_entrada": "audio", "chamadas": 2, "falhas": 1, "latencia_media_ms": 2000, "tokens": 240}
+
+
+@pytest.mark.cenario("BOT4-2", "Status do bot: container alcançável devolve conectado; inalcançável devolve None (não afirma que caiu)")
+def test_status_conexao(monkeypatch):
+    from modules.bot import consumo
+    monkeypatch.setattr(consumo.httpx, "get", lambda *a, **k: SimpleNamespace(json=lambda: {"conectado": True, "estado": "conectado", "desde": "x"}))
+    assert consumo.status_conexao()["conectado"] is True
+
+    def cai(*a, **k):
+        raise OSError("sem rota")
+    monkeypatch.setattr(consumo.httpx, "get", cai)
+    assert consumo.status_conexao()["conectado"] is None
+
+
+@pytest.mark.cenario("BOT4-3", "A rota admin do bot só aceita o cargo master")
+def test_rota_admin_exige_master():
+    from fastapi.testclient import TestClient
+    from main import app
+    assert TestClient(app).get("/api/v1/admin/bot").status_code in (401, 403)
