@@ -67,3 +67,7 @@ def foco_valido(sessao: Optional[dict]) -> Optional[str]:
         return None
     expira = parse(sessao.get("os_em_foco_expira_em"))
     return sessao["os_em_foco_id"] if expira and expira > agora() else None
+
+
+def desfocar(chave: str) -> None:
+    supabase.table("bot_sessoes").update({"os_em_foco_id": None, "os_em_foco_expira_em": None, "updated_at": agora().isoformat()}).eq("telefone", chave).execute()

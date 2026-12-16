@@ -333,3 +333,30 @@ def test_cliente_novo_pede_nome_e_telefone(ctx, monkeypatch):
     r = fluxos.responder_estado(ctx, "(11) 98765-4321")
     assert "Placa nova" in r and ctx.estados[-1] == ("AGUARDANDO_CONFIRMACAO_OS", ctx.estados[-1][1])
     assert ctx.estados[-1][1]["telefone"] == "11987654321" and ctx.estados[-1][1]["cliente_nome"] == "Marcos"
+
+
+# ------------------------------------------------------------------ consulta, foco, sair/voltar
+@pytest.mark.cenario("BOT2-20", "Consulta sem citar OS lista as abertas para escolher, mesmo com foco; 'essa OS' com foco mostra a do foco")
+def test_consulta_lista_ou_foco(ctx, monkeypatch):
+    monkeypatch.setattr(fluxos, "_os_abertas", lambda c, **k: [OS, {**OS, "id": "o2", "numero": 1240}])
+    monkeypatch.setattr(fluxos, "_os_por_id", lambda c, i: OS)
+    monkeypatch.setattr(fluxos, "_detalhe_os", lambda c, o: "detalhe")
+    monkeypatch.setattr(sessao, "focar", lambda q, i: None)
+    ctx.sessao = {"os_em_foco_id": "o1", "os_em_foco_expira_em": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()}
+    r = fluxos._consultar(ctx, _extr(intencao="consultar_os", quer_lista=True))
+    assert "*1*" in r and "*2*" in r and ctx.estados[-1][0] == "AGUARDANDO_ESCOLHA_OS"
+    assert "*2*" in fluxos._consultar(ctx, _extr(intencao="consultar_os"))
+    assert fluxos._consultar(ctx, _extr(intencao="consultar_os", refere_os_em_foco=True)) == "detalhe"
+
+
+@pytest.mark.cenario("BOT2-21", "'sair'/'voltar'/'menu' sem IA largam a OS em foco; com pergunta pendente cancelam; 'trocar de OS' sem citar lista")
+def test_sair_voltar_e_trocar(ctx, monkeypatch):
+    assert camada0.eh_sair("Sair") and camada0.eh_sair("voltar") and camada0.eh_sair("sair da OS") and not camada0.eh_sair("sair amanhã cedo pra buscar peça")
+    assert camada0.resposta_estado_pendente("voltar") == camada0.RESP_CANCELADO
+    saidas = []
+    monkeypatch.setattr(sessao, "desfocar", lambda chave: saidas.append(chave))
+    monkeypatch.setattr(fluxos, "_os_por_id", lambda c, i: OS)
+    ctx.sessao = {"os_em_foco_id": "o1", "os_em_foco_expira_em": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()}
+    assert "Saí da OS #01239" in fluxos.sair_do_foco(ctx) and saidas == ["1199998888"]
+    monkeypatch.setattr(fluxos, "_os_abertas", lambda c, **k: [OS])
+    assert "Pra qual OS" in fluxos.executar(ctx, _extr(intencao="trocar_os_foco")) and ctx.estados[-1][1]["pend"] == {"acao": "foco"}

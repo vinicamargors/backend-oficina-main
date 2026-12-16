@@ -307,8 +307,11 @@ def _detalhe_os(ctx: Ctx, o: dict) -> str:
 
 
 def _consultar(ctx: Ctx, extr: ExtracaoComando) -> str:
+    """OS citada → detalhe. 'essa/ela' com foco → detalhe da OS em foco. Resto → lista numerada para escolher."""
     r = extr.os_referencia
-    if (r.numero or r.placa or r.termo_cliente) or (not extr.quer_lista and sessao.foco_valido(ctx.sessao)):
+    foco = sessao.foco_valido(ctx.sessao)
+    usar_foco = extr.refere_os_em_foco and not extr.quer_lista and foco
+    if (r.numero or r.placa or r.termo_cliente) or usar_foco:
         tipo, achado = _resolver_os(ctx, r)
         if tipo == "nada":
             return CAB + achado
@@ -320,8 +323,7 @@ def _consultar(ctx: Ctx, extr: ExtracaoComando) -> str:
     abertas = _os_abertas(ctx, so_do_mecanico=meus, limite=10)
     if not abertas:
         return f"{CAB}Nenhuma OS aberta{' com você' if meus else ''}."
-    linhas = "\n".join(f"• {_resumo(o)} — {(o.get('clientes') or {}).get('nome', '')} • {ROTULOS.get(o['status'], o['status'])}" for o in abertas)
-    return f"{CAB}{'Seus carros' if meus else 'OS abertas'}:\n{linhas}"
+    return _pedir_escolha_os(ctx, abertas, {"acao": "consulta"}, "Seus carros:" if meus else "OS abertas:")
 
 
 # ---------------------------------------------------------------- abrir OS
@@ -447,6 +449,14 @@ def executar(ctx: Ctx, extr: ExtracaoComando) -> Optional[str]:
             return _lancar(ctx, extr)
         if extr.intencao == "consultar_os":
             return _consultar(ctx, extr)
+        if extr.intencao == "sair_foco":
+            return sair_do_foco(ctx)
+        r = extr.os_referencia
+        if extr.intencao == "trocar_os_foco" and not (r.numero or r.placa or r.termo_cliente):
+            abertas = _os_abertas(ctx, limite=10)
+            if not abertas:
+                return f"{CAB}Não há OS aberta."
+            return _pedir_escolha_os(ctx, abertas, {"acao": "foco"}, "Pra qual OS você quer ir?")
         tipo, achado = _resolver_os(ctx, extr.os_referencia, usar_foco=extr.intencao == "alterar_status")
         if tipo == "nada":
             return CAB + achado
@@ -456,6 +466,15 @@ def executar(ctx: Ctx, extr: ExtracaoComando) -> Optional[str]:
         return _seguir_com_os(ctx, achado, pend)
     except HTTPException as exc:
         return f"{CAB}⚠ {exc.detail}"
+
+
+def sair_do_foco(ctx: Ctx) -> str:
+    os_id = sessao.foco_valido(ctx.sessao)
+    o = _os_por_id(ctx, os_id) if os_id else None
+    sessao.desfocar(ctx.chave)
+    if not o:
+        return f"{CAB}Você não está em nenhuma OS. Diga o que precisa: abrir OS, lançar itens ou ver as OS abertas."
+    return f"{CAB}Saí da OS {_num(o)}. Diga o que precisa: abrir OS, lançar itens ou ver as OS abertas."
 
 
 # ---------------------------------------------------------------- entrada: resposta a uma pergunta do bot
