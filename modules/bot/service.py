@@ -41,6 +41,7 @@ def _estourou_teto_por_minuto(chave: str) -> bool:
     return (res.count or 0) > limite  # a mensagem atual já está contada
 
 
+RESP_NAO_ENTENDI = "Não entendi 🤔 Fala de outro jeito, por exemplo: 'abre OS pra placa ABC1D23' ou 'lança óleo 5W30 na 1239'. Mande *ajuda* para ver tudo o que eu faço."
 RESP_IA_LIMITE = "Limite diário do assistente atingido, volta amanhã ou fala com o suporte."
 # shortcut: o aviso de "limite do dia" por e-mail vive na memória do worker (pode repetir após restart); mover para o banco se incomodar.
 _avisou_limite: set[tuple] = set()
@@ -76,9 +77,8 @@ def _estado(ctx: fluxos.Ctx, req: EventoRequest) -> Optional[str]:
         sessao.limpar(ctx.chave)
         return resposta
     if resposta is None:
+        # fora do formato: o rascunho fica e a IA decide se é correção/complemento ou pedido novo (_entender)
         resposta = fluxos.responder_estado(ctx, texto)
-        if resposta is None:  # não respondeu à pergunta: é um pedido novo e o rascunho antigo cai
-            sessao.limpar(ctx.chave)
     return resposta
 
 
@@ -115,9 +115,16 @@ def _entender(ctx: fluxos.Ctx, req: EventoRequest) -> Optional[str]:
         if req.tipo == "imagem":
             nota = gemini.extrair_nota(usuario, req.texto, audio, req.midia_mimetype, fluxos.resumo_foco(ctx))
             return fluxos.executar_nota(ctx, nota)
-        extr = gemini.extrair_comando(usuario, req.tipo, req.texto, audio, req.midia_mimetype, fluxos.resumo_foco(ctx))
+        pendente = fluxos.resumo_pendente(ctx)
+        extr = gemini.extrair_comando(usuario, req.tipo, req.texto, audio, req.midia_mimetype, fluxos.resumo_foco(ctx), pendente)
     except gemini.GeminiIndisponivel:
-        return fluxos.RESP_ERRO
+        return fluxos.RESP_ERRO  # o rascunho continua valendo
+    if pendente:
+        if extr.intencao == "complementar_rascunho":
+            return fluxos.ajustar_rascunho(ctx, extr)
+        if not extr.eh_demanda_os or extr.intencao == "outro":
+            return fluxos.lembrar(ctx)  # nunca fica mudo com uma pergunta em aberto
+        sessao.limpar(ctx.chave)  # pedido novo: o rascunho antigo cai
     return fluxos.executar(ctx, extr)
 
 
@@ -140,7 +147,7 @@ def processar_evento(req: EventoRequest) -> dict:
         ctx.sessao = sessao.ler(chave)  # o estado pode ter sido limpo acima
         resposta = _entender(ctx, req)
     if resposta is None:
-        resposta = _ajuda(quem, ctx.sessao)
+        resposta = _ajuda(quem, ctx.sessao) or (RESP_NAO_ENTENDI if req.tipo == "texto" or req.midia_base64 else None)
 
     acao = "responder" if resposta else "ignorar"
     supabase.table("bot_mensagens_processadas").update({"acao_tomada": acao}).eq("wamid", req.wamid).execute()

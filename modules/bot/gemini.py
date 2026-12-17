@@ -61,6 +61,9 @@ class DadosAbertura(BaseModel):
     contexto_cliente: Optional[str] = Field(..., description="Complemento que ajuda a achar o cliente (ex.: 'do mercadinho').")
     cliente_telefone: Optional[str] = Field(...)
     relato_problema: Optional[str] = Field(...)
+    veiculo_modelo: Optional[str] = Field(..., description="Marca e modelo do carro, se ditos ('Fiat Strada 1.4').")
+    veiculo_ano: Optional[int] = Field(...)
+    veiculo_cor: Optional[str] = Field(...)
 
 
 class ItemExtraido(BaseModel):
@@ -73,7 +76,7 @@ class ItemExtraido(BaseModel):
 
 class ExtracaoComando(BaseModel):
     eh_demanda_os: bool
-    intencao: Literal["abrir_os", "lancar_itens", "alterar_status", "consultar_os", "trocar_os_foco", "sair_foco", "enviar_orcamento", "outro"]
+    intencao: Literal["abrir_os", "lancar_itens", "alterar_status", "consultar_os", "trocar_os_foco", "sair_foco", "enviar_orcamento", "complementar_rascunho", "outro"]
     os_referencia: OsRef
     dados_abertura: DadosAbertura
     itens: list[ItemExtraido]
@@ -114,7 +117,8 @@ Regras:
 - trocar_os_foco: 'agora tô mexendo na 01242', 'muda pro Civic do Marcos'. Sem citar qual ('trocar de OS'): os_referencia vazio.
 - sair_foco: 'sai dessa OS', 'não estou mais nessa', 'terminei com esse carro'.
 - enviar_orcamento: 'manda o orçamento pro cliente', 'envia o orçamento da 1239' (NÃO é alterar_status).
-- Só preencha os_referencia se a pessoa citou a OS/placa/cliente; senão deixe vazio (o sistema usa a OS em foco)."""
+- Só preencha os_referencia se a pessoa citou a OS/placa/cliente; senão deixe vazio (o sistema usa a OS em foco).
+- Se vier "Pergunta pendente do bot" e a mensagem responde, corrige ou completa essa pergunta (modelo/ano/cor do carro, nome, telefone, placa, relato), mesmo fora do formato pedido: eh_demanda_os=true, intencao="complementar_rascunho" e preencha em dados_abertura só o que foi dito. Pedido novo usa a intenção normal."""
 
 
 _clientes: dict[str, "genai.Client"] = {}
@@ -184,9 +188,11 @@ def _chamar(quem: dict, tipo: str, partes: list, prompt: str, schema, completar,
 
 
 def extrair_comando(quem: dict, tipo: str, texto: Optional[str], audio: Optional[bytes], mimetype: Optional[str],
-                    os_foco_resumo: Optional[str]) -> ExtracaoComando:
-    """Uma chamada por mensagem. Entrada: a mensagem + a OS em foco (nada de histórico)."""
+                    os_foco_resumo: Optional[str], pendente: Optional[str] = None) -> ExtracaoComando:
+    """Uma chamada por mensagem. Entrada: a mensagem + a OS em foco + a pergunta que o bot espera (nada de histórico)."""
     partes = [f"OS em foco: {os_foco_resumo or 'nenhuma'}"]
+    if pendente:
+        partes.append(f"Pergunta pendente do bot: {pendente}")
     if texto:
         partes.append(f"Mensagem: {texto}")
     if audio:
