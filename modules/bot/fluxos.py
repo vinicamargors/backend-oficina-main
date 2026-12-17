@@ -396,7 +396,8 @@ def _confirmar_abertura(ctx: Ctx, p: dict) -> str:
     nome = p["dono"] if not p["novo"] else p["cliente_nome"]
     extra = f"\n_(a placa é do {p['dono']}; você disse {p['cliente_falado']})_" if p.get("cliente_falado") and not p["novo"] else ""
     if p["novo"]:
-        modelo = p["modelo"] if p.get("consultou") else f"{p['modelo']} — não consegui consultar a placa"
+        extra_v = " ".join(str(x) for x in (p.get("ano"), p.get("cor")) if x)
+        modelo = f"{p['modelo']} {extra_v}".strip() if p.get("consultou") else f"{p['modelo']} — não consegui consultar a placa. Se quiser, me diga o modelo"
         return f"{CAB}Placa nova: {modelo} (`{p['placa']}`), cliente *{nome}*{f" ({p['telefone']})" if p.get('telefone') else ''}.\n*1* — Criar · *0* — Cancelar"
     return f"{CAB}Abrir OS para *{p['modelo']}* (`{p['placa']}`) — {nome}?{extra}\n*1* — Sim · *0* — Cancelar"
 
@@ -434,17 +435,18 @@ def _abrir(ctx: Ctx, d, *, cliente_nome: Optional[str] = None, relato: Optional[
         if v:
             return _abrir_veiculo_existente(ctx, v, relato, nome)
         telefone = limpar_telefone(d.cliente_telefone or "")
+        veic = {k: getattr(d, k, None) for k in VEIC}  # o que a pessoa disse do carro vale se a consulta da placa falhar
         if not nome:
-            sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "nome", "placa": placa, "relato": relato, "telefone": telefone})
+            sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "nome", "placa": placa, "relato": relato, "telefone": telefone, "veic": veic})
             return f"{CAB}Placa nova (`{placa}`). Qual o nome do cliente?"
         if not _telefone_valido(telefone):
-            sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "telefone", "placa": placa, "cliente_nome": nome, "relato": relato})
+            sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "telefone", "placa": placa, "cliente_nome": nome, "relato": relato, "veic": veic})
             return f"{CAB}Cliente novo: *{nome}*. Qual o telefone dele com DDD?"
         dados = _consultar_placa(placa)
-        marca_modelo = f"{(dados or {}).get('marca', '')} {(dados or {}).get('modelo', '')}".strip()
+        marca_modelo = f"{(dados or {}).get('marca', '')} {(dados or {}).get('modelo', '')}".strip() or (veic["veiculo_modelo"] or "")
         return _confirmar_abertura(ctx, {"novo": True, "placa": placa, "cliente_nome": nome, "relato": relato, "consultou": bool(marca_modelo),
-                                         "modelo": marca_modelo or "Veículo não identificado", "cor": (dados or {}).get("cor") or None,
-                                         "ano": int(dados["ano"]) if dados and str(dados.get("ano", "")).isdigit() else None,
+                                         "modelo": marca_modelo or "Veículo não identificado", "cor": (dados or {}).get("cor") or veic["veiculo_cor"],
+                                         "ano": int(dados["ano"]) if dados and str(dados.get("ano", "")).isdigit() else veic["veiculo_ano"],
                                          "telefone": telefone})
     if not nome:
         sessao.definir_estado(ctx.quem, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "placa_ou_nome", "relato": relato})
@@ -624,7 +626,9 @@ def responder_estado(ctx: Ctx, texto: str) -> Optional[str]:
             return RESP_NADA
         if p.get("faltando") == "parcelas":
             n = int(palavras[0].rstrip("x")) if palavras and palavras[0].rstrip("x").isdigit() else None
-            if not n or not 1 <= n <= 12 or len(palavras) > 3:
+            if len(palavras) > 3:
+                return None  # frase: a IA lê com a pergunta pendente (ex.: 'na verdade foi no débito')
+            if not n or not 1 <= n <= 12:
                 return f"{CAB}Manda só o número de parcelas, de 1 a 12, ou *0* para cancelar."
             return _pedir_pagamento(ctx, o, p["forma"], n)
         forma = _forma_da_resposta(texto)
@@ -639,15 +643,17 @@ def responder_estado(ctx: Ctx, texto: str) -> Optional[str]:
         if p.get("faltando") == "telefone":
             tel = limpar_telefone(texto)
             if not _telefone_valido(tel):
+                if any(c.isalpha() for c in texto):
+                    return None  # frase ('o número dele é…', 'na verdade o carro é…'): a IA lê com a pergunta pendente
                 return f"{CAB}Não entendi o telefone. Manda com DDD (ex.: 11 98765-4321) ou *0* para cancelar."
-            return _abrir(ctx, _Dados(placa=p["placa"], cliente_nome=p["cliente_nome"], cliente_telefone=tel), relato=p.get("relato"))
+            return _abrir(ctx, _Dados(placa=p["placa"], cliente_nome=p["cliente_nome"], cliente_telefone=tel, **(p.get("veic") or {})), relato=p.get("relato"))
         placa = _placa(texto)
         if placa:
             return _abrir(ctx, _Dados(placa=placa), cliente_nome=p.get("cliente_nome"), relato=p.get("relato"))
         if p.get("faltando") == "placa":
             return f"{CAB}Isso não parece uma placa. Manda os 7 caracteres (ex.: ABC1D23) ou *0* para cancelar."
         if p.get("faltando") == "nome":
-            return _abrir(ctx, _Dados(placa=p["placa"], cliente_nome=texto.strip()[:150], cliente_telefone=p.get("telefone")), relato=p.get("relato"))
+            return _abrir(ctx, _Dados(placa=p["placa"], cliente_nome=texto.strip()[:150], cliente_telefone=p.get("telefone"), **(p.get("veic") or {})), relato=p.get("relato"))
         return _abrir(ctx, _Dados(cliente_nome=texto.strip()[:150]), relato=p.get("relato"))
     return None
 
@@ -667,3 +673,72 @@ class _Dados:
     contexto_cliente: Optional[str] = None
     cliente_telefone: Optional[str] = None
     relato_problema: Optional[str] = None
+    veiculo_modelo: Optional[str] = None
+    veiculo_ano: Optional[int] = None
+    veiculo_cor: Optional[str] = None
+
+
+VEIC = ("veiculo_modelo", "veiculo_ano", "veiculo_cor")
+_FALTA = {"nome": "nome do cliente", "telefone": "telefone do cliente com DDD", "placa": "placa do carro", "placa_ou_nome": "placa ou nome do cliente"}
+
+
+def resumo_pendente(ctx: Ctx) -> Optional[str]:
+    """A pergunta que o bot está esperando, em uma linha, para a IA ler a resposta fora do formato. None = nada pendente."""
+    s = ctx.sessao
+    if not sessao.pendente_valido(s):
+        return None
+    e, p = s["estado"], s.get("rascunho_payload") or {}
+    if e == "AGUARDANDO_CONFIRMACAO_OS":
+        return (f"confirmar abertura de OS (1 = criar): placa {p.get('placa')}, veículo {p.get('modelo')}, "
+                f"cliente {p.get('cliente_nome') or p.get('dono')}, telefone {p.get('telefone') or '-'}, relato {p.get('relato') or '-'}")
+    if e == "AGUARDANDO_DADOS_ABERTURA":
+        return f"pediu o {_FALTA.get(p.get('faltando'), 'dado')} para abrir OS (placa {p.get('placa') or '-'}, cliente {p.get('cliente_nome') or '-'})"
+    return {"AGUARDANDO_CONFIRMACAO_ITENS": "confirmar o lançamento dos itens propostos (1 = lançar)",
+            "AGUARDANDO_CONFIRMACAO_STATUS": f"confirmar mudança da OS para {p.get('novo_status')} (1 = sim)",
+            "AGUARDANDO_ESCOLHA_OS": "escolher o número de uma OS da lista",
+            "AGUARDANDO_ESCOLHA_CLIENTE": "escolher o cliente da lista para abrir OS",
+            "AGUARDANDO_DADOS_PAGAMENTO": "forma de pagamento ou número de parcelas"}.get(e)
+
+
+def lembrar(ctx: Ctx) -> str:
+    """Mensagem fora do script que não muda o rascunho: ele continua valendo e o bot repete o que espera (nunca fica mudo)."""
+    s = ctx.sessao or {}
+    if s.get("estado") == "AGUARDANDO_CONFIRMACAO_OS":
+        return _confirmar_abertura(ctx, s.get("rascunho_payload") or {})
+    return f"{CAB}Não entendi. Ainda estou esperando: {resumo_pendente(ctx) or 'sua resposta'}.\nResponda isso, peça outra coisa ou mande *0* para cancelar."
+
+
+def ajustar_rascunho(ctx: Ctx, extr: ExtracaoComando) -> str:
+    """A IA leu a mensagem como correção/complemento da pergunta pendente: aplica no rascunho e pergunta de novo."""
+    s = ctx.sessao or {}
+    e, p, d = s.get("estado"), dict(s.get("rascunho_payload") or {}), extr.dados_abertura
+    pagando = e == "AGUARDANDO_DADOS_PAGAMENTO" or (e == "AGUARDANDO_CONFIRMACAO_STATUS" and p.get("novo_status") == "PAGO")
+    if pagando and (extr.forma_pagamento or extr.parcelas):
+        o = _os_por_id(ctx, p["os_id"])
+        forma = extr.forma_pagamento or p.get("forma")
+        return _pedir_pagamento(ctx, o, forma, extr.parcelas if forma == CREDITO else None) if o else RESP_NADA
+    falado = {k: getattr(d, k, None) for k in ("placa", "cliente_nome", "cliente_telefone", "relato_problema", *VEIC)}
+    if e == "AGUARDANDO_DADOS_ABERTURA" or (e == "AGUARDANDO_CONFIRMACAO_OS" and p.get("novo") and falado["placa"]):
+        veic = {k: falado[k] or (p.get("veic") or {}).get(k) for k in VEIC}
+        if e == "AGUARDANDO_CONFIRMACAO_OS" and p.get("consultou"):
+            veic["veiculo_modelo"] = veic["veiculo_modelo"] or p.get("modelo")
+        return _abrir(ctx, _Dados(placa=falado["placa"] or p.get("placa"), cliente_nome=falado["cliente_nome"] or p.get("cliente_nome"),
+                                  cliente_telefone=falado["cliente_telefone"] or p.get("telefone"), **veic),
+                      relato=falado["relato_problema"] or p.get("relato"))
+    if e != "AGUARDANDO_CONFIRMACAO_OS":
+        return lembrar(ctx)
+    if falado["relato_problema"]:
+        p["relato"] = falado["relato_problema"]
+    if p.get("novo"):  # placa já existente não troca de dono pelo bot
+        if falado["cliente_nome"]:
+            p["cliente_nome"] = falado["cliente_nome"][:150]
+        tel = limpar_telefone(falado["cliente_telefone"] or "")
+        if _telefone_valido(tel):
+            p["telefone"] = tel
+        if falado["veiculo_modelo"]:
+            p["modelo"], p["consultou"] = falado["veiculo_modelo"][:100], True
+        if falado["veiculo_ano"] and 1950 <= falado["veiculo_ano"] <= 2100:
+            p["ano"] = falado["veiculo_ano"]
+        if falado["veiculo_cor"]:
+            p["cor"] = falado["veiculo_cor"][:30]
+    return _confirmar_abertura(ctx, p)

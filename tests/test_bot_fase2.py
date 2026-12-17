@@ -480,3 +480,66 @@ def test_fallback_modelos(monkeypatch):
     with pytest.raises(gemini.GeminiIndisponivel):
         gemini.extrair_comando(quem, "texto", "oi", None, None, None)
     assert chamados == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"] and not gemini._esgotado_ate  # erro comum não marca cota
+
+
+def _pendente_valido(ctx, estado, payload):
+    ctx.sessao = {"estado": estado, "rascunho_payload": payload,
+                  "rascunho_expira_em": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()}
+    return ctx
+
+
+@pytest.mark.cenario("BOT2-24", "Fora do script: 'o veículo é uma Fiat Strada 2002 prata' na confirmação corrige o rascunho e pergunta de novo")
+def test_complemento_do_rascunho(ctx):
+    p = {"novo": True, "placa": "ADB2D52", "cliente_nome": "Adonilson", "telefone": "1194223838", "relato": None,
+         "consultou": False, "modelo": "Veículo não identificado", "cor": None, "ano": None}
+    _pendente_valido(ctx, "AGUARDANDO_CONFIRMACAO_OS", p)
+    assert "Pergunta" not in (fluxos.resumo_pendente(ctx) or "x") and "ADB2D52" in fluxos.resumo_pendente(ctx)
+    assert fluxos.responder_estado(ctx, "O veiculo é uma FIAT STRADA 2002 PRATA 1.4") is None  # a IA decide
+    extr = _extr(intencao="complementar_rascunho", dados_abertura={"veiculo_modelo": "Fiat Strada 1.4", "veiculo_ano": 2002, "veiculo_cor": "Prata"})
+    r = fluxos.ajustar_rascunho(ctx, extr)
+    assert "Fiat Strada 1.4 2002 Prata" in r and "não consegui" not in r and "*1* — Criar" in r
+    novo = ctx.estados[-1]
+    assert novo[0] == "AGUARDANDO_CONFIRMACAO_OS" and novo[1]["modelo"] == "Fiat Strada 1.4" and novo[1]["ano"] == 2002 and novo[1]["telefone"] == "1194223838"
+
+
+@pytest.mark.cenario("BOT2-25", "Telefone pedido e a pessoa manda uma frase: vai pra IA, que preenche o telefone e o modelo dito")
+def test_frase_no_lugar_do_telefone(ctx, monkeypatch):
+    monkeypatch.setattr(fluxos, "_veiculo_por_placa", lambda c, p: None)
+    monkeypatch.setattr(fluxos, "_consultar_placa", lambda p: None)
+    _pendente_valido(ctx, "AGUARDANDO_DADOS_ABERTURA", {"faltando": "telefone", "placa": "ABC1D23", "cliente_nome": "Marcos", "relato": None})
+    assert fluxos.responder_estado(ctx, "é um gol, o número é 11 98765-4321") is None
+    extr = _extr(intencao="complementar_rascunho", dados_abertura={"cliente_telefone": "11 98765-4321", "veiculo_modelo": "VW Gol"})
+    r = fluxos.ajustar_rascunho(ctx, extr)
+    assert "VW Gol" in r and ctx.estados[-1][1]["telefone"] == "11987654321" and ctx.estados[-1][1]["cliente_nome"] == "Marcos"
+
+
+@pytest.mark.cenario("BOT2-26", "Com pergunta em aberto: IA diz 'outro' → repete a pergunta e o rascunho fica; pedido novo → rascunho cai")
+def test_pendente_nunca_mudo(ctx, monkeypatch):
+    p = {"novo": True, "placa": "ABC1D23", "cliente_nome": "Marcos", "telefone": "11987654321", "relato": None,
+         "consultou": True, "modelo": "Honda Civic", "cor": None, "ano": None}
+    limpou = []
+    monkeypatch.setattr(sessao, "limpar", lambda chave: limpou.append(chave))
+    monkeypatch.setattr(gemini, "chamadas_hoje", lambda e: 0)
+    monkeypatch.setattr(fluxos, "resumo_foco", lambda c: None)
+    req = EventoRequest(wamid="w", telefone="5511999998888", tipo="texto", texto="hmm deixa eu ver aqui")
+    _pendente_valido(ctx, "AGUARDANDO_CONFIRMACAO_OS", p)
+    visto = {}
+    def outro(*a):
+        visto["pendente"] = a[-1]
+        return _extr(eh_demanda_os=False, intencao="outro")
+    monkeypatch.setattr(gemini, "extrair_comando", outro)
+    r = service._entender(ctx, req)
+    assert "Honda Civic" in r and "*1* — Criar" in r and not limpou and "ABC1D23" in visto["pendente"]
+    monkeypatch.setattr(gemini, "extrair_comando", lambda *a: _extr(intencao="consultar_os", quer_lista=True))
+    monkeypatch.setattr(fluxos, "executar", lambda c, e: "lista")
+    assert service._entender(ctx, req) == "lista" and limpou == [ctx.chave]
+
+
+@pytest.mark.cenario("BOT2-27", "Pagamento pendente: 'na verdade foi no débito' troca a forma e pede a confirmação de novo")
+def test_complemento_pagamento(ctx, monkeypatch):
+    monkeypatch.setattr(fluxos, "_os_por_id", lambda c, i: OS)
+    chamado = {}
+    monkeypatch.setattr(fluxos, "_pedir_pagamento", lambda c, o, f, n: chamado.update(forma=f, parcelas=n) or "confirma?")
+    _pendente_valido(ctx, "AGUARDANDO_CONFIRMACAO_STATUS", {"os_id": "o1", "novo_status": "PAGO", "forma": "Cartão de Crédito", "parcelas": 3})
+    r = fluxos.ajustar_rascunho(ctx, _extr(intencao="complementar_rascunho", forma_pagamento="Cartão de Débito"))
+    assert r == "confirma?" and chamado == {"forma": "Cartão de Débito", "parcelas": None}

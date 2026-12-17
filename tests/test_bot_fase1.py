@@ -163,13 +163,13 @@ def test_teto_por_minuto(bot, monkeypatch):
     assert [_msg("oi", f"w{i}")["acao"] for i in range(4)] == ["responder", "responder", "ignorar", "ignorar"]
 
 
-@pytest.mark.cenario("BOT1-9", "Texto que não é social recebe a ajuda no máximo 1x a cada 30 min; áudio também; com suporte configurado, cita o número")
+@pytest.mark.cenario("BOT1-9", "Texto que não é social recebe a ajuda no máximo 1x a cada 30 min (depois, um 'não entendi' curto); áudio também; com suporte configurado, cita o número")
 def test_ajuda_uma_vez_a_cada_30_min(bot, monkeypatch):
     monkeypatch.setenv("BOT_WHATSAPP_SUPORTE", "+55 (11) 91234-5678")
     primeira = _msg("preciso de ajuda com o sistema", "w1")
     assert primeira["acao"] == "responder" and primeira["texto"].startswith("🔧 *O que eu faço*")
     assert "suporte 5511912345678" in primeira["texto"]
-    assert _msg("alguém aí?", "w2") == service.IGNORAR
+    assert _msg("alguém aí?", "w2") == {"acao": "responder", "texto": service.RESP_NAO_ENTENDI}  # nunca mudo com texto
     assert _msg(None, "w3", tipo="audio") == service.IGNORAR
     bot["bot_sessoes"][0]["ultima_ajuda_em"] = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
     assert _msg(None, "w4", tipo="audio")["acao"] == "responder"

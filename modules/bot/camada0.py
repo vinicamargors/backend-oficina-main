@@ -55,6 +55,8 @@ def resposta_social(texto: str, nome: str, agora_br: datetime) -> str | None:
         return f"{cumprimento(agora_br)}{', ' + primeiro if primeiro else ''}! Como posso te ajudar?"
     if eh_agradecimento(p):
         return RESP_AGRADECIMENTO
+    if p in (["ajuda"], ["help"], ["o", "que", "voce", "faz"]):
+        return RESP_AJUDA
     return None
 
 
