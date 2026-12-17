@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from google import genai
@@ -13,8 +14,33 @@ from core import tempo
 from core.database import supabase
 
 _log = logging.getLogger("mecanify.bot")
-MODELO = "gemini-3.1-flash-lite"
-TIMEOUT_MS = 25_000  # o Node desiste em 30 s
+# Ordem de tentativa (cota grátis de cada um é separada). 3.5 flash-lite primeiro (mais novo); o 3.1 lite segura quando ele
+# zera ou dá 503. O gemini-3.5-flash ficou de fora: no plano grátis levou 25–33 s por mensagem, e o Node desiste em 30 s.
+MODELOS = [m.strip() for m in os.getenv("BOT_GEMINI_MODELOS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",") if m.strip()]
+TIMEOUT_TENTATIVA_MS = 12_000  # nenhum modelo come o orçamento todo: sobra tempo para o próximo
+MODELO = MODELOS[0]
+TIMEOUT_MS = 25_000  # o Node desiste em 30 s: é o orçamento total da mensagem, somando as tentativas
+# modelo → instante (UTC) em que a cota diária volta. shortcut: em memória por worker (cada worker gasta 1 chamada recusada
+# para descobrir); mover para o banco se houver muitos workers.
+_esgotado_ate: dict[str, datetime] = {}
+
+
+def _proximo_reset() -> datetime:
+    """A cota diária grátis do Gemini zera à meia-noite do Pacífico (~05h/04h UTC-3). Usa 08h UTC, o horário de verão mais cedo."""
+    agora = datetime.now(timezone.utc)
+    reset = agora.replace(hour=8, minute=0, second=0, microsecond=0)
+    return reset if reset > agora else reset + timedelta(days=1)
+
+
+def _cota_estourada(exc: Exception) -> bool:
+    t = repr(exc)
+    return "429" in t or "RESOURCE_EXHAUSTED" in t
+
+
+def _disponiveis() -> list[str]:
+    agora = datetime.now(timezone.utc)
+    livres = [m for m in MODELOS if _esgotado_ate.get(m, agora) <= agora]
+    return livres or MODELOS[-1:]  # todos esgotados: tenta o último mesmo (a cota pode ter voltado antes do previsto)
 
 
 class GeminiIndisponivel(Exception):
@@ -123,22 +149,36 @@ def _registrar(quem: dict, tipo: str, intencao: Optional[str], uso, ms: int, suc
 
 def _chamar(quem: dict, tipo: str, partes: list, prompt: str, schema, completar, intencao) -> BaseModel:
     """Uma chamada ao Gemini com schema estrito; sempre grava o consumo (sucesso ou falha)."""
+    """Tenta os modelos em ordem dentro do mesmo orçamento de tempo; cota estourada marca o modelo até o reset e passa ao próximo
+    na hora, sem a pessoa ver erro. Só levanta GeminiIndisponivel se nenhum responder."""
     inicio = time.monotonic()
-    uso, resultado = None, None
+    uso, resultado, ultimo_erro = None, None, None
+    cliente = _cliente()
     try:
-        resp = _cliente().models.generate_content(
-            model=MODELO, contents=partes,
-            config=types.GenerateContentConfig(system_instruction=prompt, response_mime_type="application/json",
-                                               response_schema=schema, temperature=0),
-        )
-        uso = getattr(resp, "usage_metadata", None)
-        resultado = schema.model_validate(completar(json.loads(resp.text)))
-        return resultado
-    except GeminiIndisponivel:
-        raise
-    except Exception as exc:
-        _log.warning("bot: Gemini falhou: %r", exc)
-        raise GeminiIndisponivel(str(exc)) from exc
+        for modelo in _disponiveis():
+            restante = TIMEOUT_MS - int((time.monotonic() - inicio) * 1000)
+            if restante < 3_000:
+                break
+            limite = min(restante, TIMEOUT_TENTATIVA_MS)
+            try:
+                resp = cliente.models.generate_content(
+                    model=modelo, contents=partes,
+                    config=types.GenerateContentConfig(system_instruction=prompt, response_mime_type="application/json",
+                                                       response_schema=schema, temperature=0,
+                                                       # sem retry interno do SDK: falhou, vai pro próximo modelo na hora
+                                                       http_options=types.HttpOptions(timeout=limite, retry_options=types.HttpRetryOptions(attempts=1))),
+                )
+                uso = getattr(resp, "usage_metadata", None)
+                resultado = schema.model_validate(completar(json.loads(resp.text)))
+                return resultado
+            except Exception as exc:
+                ultimo_erro = exc
+                if _cota_estourada(exc):
+                    _esgotado_ate[modelo] = _proximo_reset()
+                    _log.warning("bot: cota do %s esgotada até %s; tentando o próximo", modelo, _esgotado_ate[modelo].isoformat())
+                else:
+                    _log.warning("bot: %s falhou: %r; tentando o próximo", modelo, exc)
+        raise GeminiIndisponivel(str(ultimo_erro or "sem tempo para tentar"))
     finally:
         _registrar(quem, tipo, intencao(resultado) if resultado else None, uso, int((time.monotonic() - inicio) * 1000), resultado is not None)
 
