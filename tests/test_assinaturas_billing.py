@@ -331,8 +331,7 @@ def test_permissoes_rotas_assinaturas(monkeypatch):
         assert cli.get(f"/api/v1/assinaturas/{emp_id}").status_code == 200
         assert cli.get("/api/v1/admin/assinaturas").status_code == 403
 
-        usuario_atual["cargo"] = "master"
-        assert cli.get("/api/v1/admin/assinaturas").status_code == 200
+        # Dentro do admin quem decide é exigir_equipe (master e equipe interna): tests/test_backoffice.py
     finally:
         main.app.dependency_overrides.clear()
 

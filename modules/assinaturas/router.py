@@ -5,13 +5,15 @@ from typing import List
 from uuid import UUID
 
 from core.assinaturas import listar_planos_catalogo
-from core.security import exigir_cargos, ler_body_limitado
+from core.security import exigir_cargos, exigir_equipe, ler_body_limitado
+from modules.admin.auditoria import registrar
 from . import schemas, service
 
 planos_router = APIRouter()
 router = APIRouter()
 webhooks_router = APIRouter()
-admin_router = APIRouter(dependencies=[Depends(exigir_cargos("master"))])
+admin_router = APIRouter()
+_financeiro = exigir_equipe("FINANCEIRO")
 
 
 @planos_router.get("", response_model=List[schemas.PlanoResponse])
@@ -85,16 +87,18 @@ async def post_webhook_pagamento(provedor: str, request: Request):
     return service.processar_webhook_pagamento(provedor, headers, payload, raw_body)
 
 
-@admin_router.get("")
+@admin_router.get("", dependencies=[Depends(_financeiro)])
 def get_admin_assinaturas():
     return service.admin_listar_assinaturas()
 
 
 @admin_router.patch("/{empresa_id}")
-def patch_admin_assinatura(empresa_id: UUID, dados: schemas.AdminAtualizarAssinaturaRequest):
+def patch_admin_assinatura(empresa_id: UUID, dados: schemas.AdminAtualizarAssinaturaRequest, membro: dict = Depends(_financeiro)):
+    registrar(membro, "ASSINATURA_EDITAR", "assinatura", str(empresa_id), dados.model_dump(exclude_unset=True, mode="json"))
     return service.admin_atualizar_assinatura(str(empresa_id), dados)
 
 
 @admin_router.post("/{empresa_id}/link-cobranca")
-def post_admin_link_cobranca(empresa_id: UUID, dados: schemas.AdminLinkCobrancaRequest):
+def post_admin_link_cobranca(empresa_id: UUID, dados: schemas.AdminLinkCobrancaRequest, membro: dict = Depends(_financeiro)):
+    registrar(membro, "COBRANCA_EMITIR", "assinatura", str(empresa_id), dados.model_dump(mode="json"))
     return service.admin_gerar_link_cobranca(str(empresa_id), dados)
