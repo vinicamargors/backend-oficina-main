@@ -144,3 +144,14 @@ Logs nunca trazem número completo nem texto de mensagem: só os 4 últimos díg
 Se aparecer `lid_sem_pn`, o WhatsApp mandou um contato só com LID e sem número: esse colaborador não recebe resposta até o número aparecer.
 
 **Observabilidade (cargo master):** `GET /api/v1/admin/bot?dias=7&empresa_id=...` devolve o consumo de IA por oficina/dia/tipo (chamadas, falhas, latência, tokens) e o estado da conexão. A conexão só é vista pela API da VM que roda o bot (`BOT_HEALTH_URL`, padrão `http://whatsapp-bot:3000/health`); na outra VM aparece `conectado: null`. A limpeza das mensagens com mais de 7 dias roda junto do backup diário (`backup.sh`).
+
+## 8. Agente do painel (admin.mecanify.com.br > Servidor)
+
+`deploy/agente.py` roda no host de cada VM (`autotec-agente.service`) e é instalado pelo `atualizar.sh`. Só abre conexão de **saída** para o
+Supabase, com a `SUPABASE_SERVICE_KEY` que já está no Vault: não há porta, túnel nem segredo novo. O container da API continua sem Docker e sem VM.
+
+Ações possíveis (lista fechada na migration 122 e no agente): reiniciar `api`, `web`, `whatsapp-bot` ou `cloudflared`; buscar atualização; rodar
+backup; ler 200 linhas de log, já sem segredos. Pedido com mais de 2 minutos não é executado, e só um reinício roda por vez entre as duas VMs.
+
+- **Ver:** `systemctl status autotec-agente` e `journalctl -u autotec-agente -n 50`.
+- **Desligar:** `sudo systemctl mask --now autotec-agente` (sem o `mask`, o `atualizar.sh` liga de novo). O deploy continua normal.

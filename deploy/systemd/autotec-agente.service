@@ -1,0 +1,20 @@
+[Unit]
+Description=AutoTec: agente do painel admin (metricas e acoes permitidas, so conexao de saida)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/lib/autotec/agente.py
+Restart=always
+RestartSec=15
+# Nunca disputa recurso com as oficinas.
+Nice=10
+CPUQuota=25%
+MemoryMax=200M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
