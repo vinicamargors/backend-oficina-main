@@ -41,6 +41,16 @@ install -m 0644 /opt/autotec/deploy/systemd/autotec-backup.service /opt/autotec/
 systemctl daemon-reload
 systemctl enable --now autotec-backup.timer >/dev/null 2>&1
 
+# Agente do painel admin (deploy/agente.py). Só reinicia quando muda, e uma falha aqui nunca impede o deploy.
+instalar_agente() {
+  local origem=/opt/autotec/deploy/agente.py destino=/usr/local/lib/autotec/agente.py
+  local unidade=/opt/autotec/deploy/systemd/autotec-agente.service instalada=/etc/systemd/system/autotec-agente.service
+  if cmp -s "$origem" "$destino" && cmp -s "$unidade" "$instalada" && systemctl is-active --quiet autotec-agente; then return 0; fi
+  install -D -m 0755 "$origem" "$destino" && install -m 0644 "$unidade" "$instalada" && systemctl daemon-reload \
+    && systemctl enable autotec-agente >/dev/null 2>&1 && systemctl restart autotec-agente
+}
+instalar_agente || echo "AVISO: o agente do painel admin nao foi instalado; o deploy continua."
+
 # 3) e 4) imagens. API_TAG / WEB_TAG (no segredo) fixam uma versão para rollback; sem elas, segue a main.
 # GHCR_READ_TOKEN também é opcional: imagens públicas no GHCR são baixadas sem login.
 if [ -n "${GHCR_READ_TOKEN:-}" ]; then

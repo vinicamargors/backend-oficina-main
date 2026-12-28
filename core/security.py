@@ -118,3 +118,24 @@ async def ler_upload_limitado(arquivo, max_bytes: int = 5 * 1024 * 1024) -> byte
         if len(buf) > max_bytes:
             raise HTTPException(status_code=413, detail="Arquivo excede o tamanho máximo permitido.")
     return bytes(buf)
+
+
+PERFIS_EQUIPE = ("SUPER_ADMIN", "FINANCEIRO", "SUPORTE", "COMERCIAL")
+
+
+def exigir_equipe(*perfis: str):
+    """Equipe interna do Mecanify (tabela admin_equipe). SUPER_ADMIN passa sempre; o cargo `master` equivale a ele."""
+    def dependency(auth_user=Depends(validar_token)):
+        linhas = supabase.table("admin_equipe").select("email, perfil, ativo").eq("user_id", auth_user.id).execute().data
+        if linhas:  # está na equipe: vale só o que a equipe diz (membro desativado não volta pelo cargo master)
+            membro = linhas[0]
+            perfil = membro["perfil"] if membro.get("ativo") else None
+            email = membro["email"]
+        else:
+            usuario = supabase.table("usuarios").select("email, cargo, ativo").eq("id", auth_user.id).execute().data
+            master = bool(usuario) and usuario[0].get("ativo") and usuario[0].get("cargo") == "master"
+            perfil, email = ("SUPER_ADMIN", usuario[0].get("email")) if master else (None, None)
+        if perfil is None or (perfil != "SUPER_ADMIN" and perfil not in perfis):
+            raise HTTPException(status_code=403, detail="Acesso negado para o seu perfil.")
+        return {"id": str(auth_user.id), "email": email or "", "perfil": perfil}
+    return dependency
