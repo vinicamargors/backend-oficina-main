@@ -1,6 +1,6 @@
 # E-mail próprio com OpenInbox (entrega 1 do módulo de notificações)
 
-**Data:** 2026-12-28 · **Status:** aguardando aprovação
+**Data:** 2026-12-28 · **Status:** aprovado em 28/12/2026
 **Origem:** documento "Módulo de Notificações e Infraestrutura de E-mail" + conversa de 28/12/2026.
 
 ## Objetivo
