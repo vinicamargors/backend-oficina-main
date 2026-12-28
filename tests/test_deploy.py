@@ -110,3 +110,17 @@ def test_dockerfile_copia_pasta_services_e_atualizar_tem_rollback():
     assert "PREV_API_ID" in atualizar
     assert ".failed-deploy-ids" in atualizar
     assert "docker tag" in atualizar
+
+
+def test_corrigir_segredo_tenta_de_novo_a_mesma_imagem(tmp_path):
+    """Chave errada no Vault marca a versão como falha; a marca precisa mudar quando o segredo é corrigido."""
+    import subprocess
+    from pathlib import Path
+    texto = (Path(main.__file__).parent / "deploy" / "atualizar.sh").read_text(encoding="utf-8")
+    linha = next(l for l in texto.splitlines() if l.startswith("NEW_PAIR=")).replace("/etc/autotec/api.env", "./api.env")
+
+    def marca(conteudo):
+        (tmp_path / "api.env").write_text(conteudo)
+        return subprocess.run(["bash", "-euc", f"NEW_API_ID=a NEW_WEB_ID=b; {linha}; echo $NEW_PAIR"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+
+    assert marca("K=errada") == marca("K=errada") != marca("K=certa")

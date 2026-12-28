@@ -69,7 +69,8 @@ docker compose pull --quiet
 
 NEW_API_ID="$(docker image inspect -f '{{.Id}}' "$API_IMG" 2>/dev/null || true)"
 NEW_WEB_ID="$(docker image inspect -f '{{.Id}}' "$WEB_IMG" 2>/dev/null || true)"
-NEW_PAIR="${NEW_API_ID}:${NEW_WEB_ID}"
+# O segredo entra na conta: se a falha foi uma chave errada, corrigir no Vault tem que fazer tentar de novo com a mesma imagem.
+NEW_PAIR="${NEW_API_ID}:${NEW_WEB_ID}:$(sha256sum < /etc/autotec/api.env | cut -c1-16)"
 
 if [ -f "$FAILED_FILE" ] && [ "$(cat "$FAILED_FILE")" = "$NEW_PAIR" ] && [ -n "$PREV_API_ID" ]; then
   echo "AVISO: imagem $NEW_PAIR falhou anteriormente; mantendo versão saudável ($PREV_API_ID) até novo push no GHCR."
